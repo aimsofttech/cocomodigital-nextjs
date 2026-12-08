@@ -9,6 +9,9 @@ const {
   openViewerDatesInRange,
   addDays,
 } = require('../../utils/bookingWindow');
+const {
+  resolveHost, availabilityKeyFor, hostSlotKey, listActiveHosts, publicHost, getFeaturedHost,
+} = require('../../services/bookingHosts');
 const { ingestSafe: crmIngest } = require('../../crm/services/leadIngest');
 const { lookupLocation, publicIpOrNull } = require('../../services/geoLocation');
 const logger = require('../../utils/logger');
@@ -60,14 +63,44 @@ const slotKeyOf = (iso) => {
   return Number.isNaN(d.getTime()) ? null : d.toISOString().slice(0, 16);
 };
 
-/** Slot keys already taken (pending or confirmed) among the ones asked about. */
-const bookedKeysAmong = async (slotKeys) => {
+/**
+ * Of the given slots, the plain slot keys `host` already holds (pending or
+ * confirmed). Looked up under the host's own reservation key, so another
+ * host's meeting at the same instant never marks the slot as booked.
+ */
+const bookedKeysAmong = async (host, slotKeys) => {
   if (!slotKeys.length) return new Set();
+  const hostKeys = slotKeys.map((k) => hostSlotKey(host, `${k}:00.000Z`));
   const docs = await Meeting.find({
-    slot_key: { $in: slotKeys },
+    slot_key: { $in: hostKeys },
     status: { $in: ['pending', 'confirmed'] },
   }).select('slot_key -_id').lean();
-  return new Set(docs.map((d) => d.slot_key));
+  const taken = new Set(docs.map((d) => d.slot_key));
+  return new Set(slotKeys.filter((k, i) => taken.has(hostKeys[i])));
+};
+
+/**
+ * GET /api/contact/hosts
+ *
+ * The people a visitor can book a call with — active hosts only, in the
+ * admin's display order, public fields only. Always includes at least the
+ * default host while it is active.
+ */
+const hosts = async (req, res) => {
+  const list = await listActiveHosts();
+  res.json({ status: 'success', data: list.map(publicHost) });
+};
+
+/**
+ * GET /api/contact/host
+ *
+ * The one person the public booking page shows and books: the host with the
+ * lowest display order, whether or not it is switched to active (see
+ * getFeaturedHost). Public fields only; never changes any host's status.
+ */
+const host = async (req, res) => {
+  const featured = await getFeaturedHost();
+  res.json({ status: 'success', data: publicHost(featured) });
 };
 
 /**
@@ -82,11 +115,18 @@ const bookedKeysAmong = async (slotKeys) => {
  *                                    so the calendar can disable the rest.
  *   ?from=<iso>&to=<iso>             legacy: just the taken slot keys in a range.
  *
- * `tz` defaults to the studio's own zone when missing or unrecognised.
+ * `tz` defaults to the host's own zone when missing or unrecognised.
+ * `host` (an id or slug) picks whose schedule and bookings are read; without
+ * it the default host is used, which is the single-host behaviour.
  */
 const availability = async (req, res) => {
   const { from, to, date, month, tz } = req.query;
-  const config = await getAvailabilityConfig();
+  const resolved = await resolveHost(req.query.host);
+  if (!resolved.ok) {
+    return res.status(resolved.status).json({ status: 'error', message: resolved.message });
+  }
+  const { host } = resolved;
+  const config = await getAvailabilityConfig(availabilityKeyFor(host));
   const viewerTz = isValidTimeZone(tz) ? tz : config.timezone;
 
   // ── Month mode: which dates are open at all ───────────────────────────────
@@ -107,6 +147,7 @@ const availability = async (req, res) => {
       month: `${m[1]}-${m[2]}`,
       timezone: viewerTz,
       businessTimezone: config.timezone,
+      host: publicHost(host),
       openDates,
     });
   }
@@ -114,12 +155,13 @@ const availability = async (req, res) => {
   // ── Day mode: the slot list the picker renders ────────────────────────────
   if (date) {
     const { configured, slots } = slotsForViewerDate(config, date, viewerTz);
-    const booked = await bookedKeysAmong(slots.map((s) => s.slotKey));
+    const booked = await bookedKeysAmong(host, slots.map((s) => s.slotKey));
     return res.json({
       status: 'success',
       date,
       timezone: viewerTz,
       businessTimezone: config.timezone,
+      host: publicHost(host),
       /* "Nothing is configured for this date" — distinct from a day whose
          slots have merely all passed, which the picker words differently. */
       closed: configured === 0,
@@ -134,14 +176,25 @@ const availability = async (req, res) => {
   }
 
   // ── Legacy range mode — response shape deliberately unchanged ─────────────
-  const q = { slot_key: { $exists: true }, status: { $in: ['pending', 'confirmed'] } };
+  /* Scoped to the requested host (the default host when none is named) and
+     answered in plain slot keys, as before — another host's bookings never
+     show up as taken here. */
+  const q = {
+    // The default host's keys are the bare, un-namespaced ones.
+    slot_key: host.isDefault ? { $exists: true, $not: /\|/ } : { $exists: true },
+    status: { $in: ['pending', 'confirmed'] },
+    ...(host.isDefault ? {} : { hostId: host._id }),
+  };
   if (from || to) {
     q.meeting_start_utc = {};
     if (from) q.meeting_start_utc.$gte = new Date(from);
     if (to) q.meeting_start_utc.$lte = new Date(to);
   }
   const docs = await Meeting.find(q).select('slot_key -_id').lean();
-  res.json({ status: 'success', booked: docs.map((d) => d.slot_key).filter(Boolean) });
+  res.json({
+    status: 'success',
+    booked: docs.map((d) => d.slot_key).filter(Boolean).map((k) => k.split('|').pop()),
+  });
 };
 
 // POST /api/contact/free-consultation
@@ -158,6 +211,10 @@ const freeConsultation = async (req, res) => {
   // Accept both the new camelCase key and the legacy snake_case one.
   const consultationCategoryId = req.body.consultationCategoryId ?? req.body.consultation_category_id;
   if (!name || !email) return res.status(400).json({ status: 'error', message: 'Name and email are required' });
+
+  /* The person the visitor chose. Absent (older bundles, direct callers) →
+     the default host, exactly the single-host behaviour. */
+  const hostRef = req.body.host_id ?? req.body.hostId ?? req.body.host;
 
   /* Only a zone this runtime recognises is used. The browser can send '' (or
      a zone this ICU build doesn't know), and handing that to the date helpers
@@ -188,9 +245,15 @@ const freeConsultation = async (req, res) => {
        wall-clock fields: a direct caller can omit meeting_date/meeting_time,
        or state a timezone they aren't in, and the instant they actually asked
        for is still the one measured against the studio's schedule. */
+    const resolved = await resolveHost(hostRef);
+    if (!resolved.ok) {
+      return res.status(resolved.status === 404 ? 400 : resolved.status)
+        .json({ status: 'error', message: resolved.message });
+    }
     const result = await createMeetingRequest({
       startUtc: resolvedStartUtc, visitorTz, meeting_date, meeting_time, meeting_timezone,
       name, email, phone, company, service, source_page, notes, message,
+      host: resolved.host,
     });
     if (result.status === 'not_offered') {
       return res.status(400).json({ status: 'error', message: result.message });
@@ -226,4 +289,4 @@ const freeConsultation = async (req, res) => {
   res.status(201).json({ status: 'success', message: 'Consultation request submitted', data: doc });
 };
 
-module.exports = { contact, freeConsultation, availability };
+module.exports = { contact, freeConsultation, availability, hosts, host };

@@ -9,7 +9,21 @@ const meetingSchema = new mongoose.Schema({
   meetingTime: { type: String, trim: true },
   meetingTimezone: { type: String, trim: true },
   meeting_start_utc: { type: Date, default: undefined },
+  /* The reservation key. For the original (default) host it is the UTC start
+     truncated to the minute, "2026-08-10T04:30" — exactly as it always was.
+     For any other booking host it is namespaced, "<hostId>|2026-08-10T04:30",
+     so two different people can each hold the same instant while the unique
+     indexes below still stop the SAME person being double-booked. Build it
+     with services/bookingHosts.js#hostSlotKey, never by hand. */
   slot_key: { type: String, default: undefined },
+
+  /* Which booking host (models/BookingHost) the visitor chose. Meetings made
+     before multi-host booking have no value here and belong to the default
+     host — read through services/bookingHosts.js, which treats null that way,
+     so no migration of existing documents is needed. hostName is a snapshot
+     for display, so a list still reads correctly if the host is renamed. */
+  hostId: { type: mongoose.Schema.Types.ObjectId, ref: 'BookingHost', default: null, index: true },
+  hostName: { type: String, trim: true, default: null },
 
   /* Mirrors slot_key for exactly as long as this meeting actually holds the
      slot (pending or confirmed), and is unset otherwise. Derived by the hook

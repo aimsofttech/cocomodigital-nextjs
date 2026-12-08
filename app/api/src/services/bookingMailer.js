@@ -228,9 +228,15 @@ const sendMeetingRequestEmails = async (booking = {}) => {
   // The visitor's copy must read as a request awaiting confirmation, never as
   // a booking: leads used to take "request received" for "meeting booked".
   const firstName = String(visitorName).split(' ')[0];
+  /* A booking with a host other than the founder names that host, and says
+     "we" rather than "Anil" — the founder's own bookings read as before. */
+  const withHost = booking.assigneeName ? ` with ${booking.assigneeName}` : '';
+  const checker = booking.assigneeName
+    ? 'we check each request to make sure the time works and read your brief first'
+    : 'Anil checks each request so he can make sure the time works and read your brief first';
   const requestIntroFor = (name, slot) =>
-    `Hi ${name}, thanks for requesting a discovery call${slot ? ` for ${slot}` : ''}. ` +
-    `It isn't confirmed yet: Anil checks each request so he can make sure the time works and read your brief first. ` +
+    `Hi ${name}, thanks for requesting a discovery call${withHost}${slot ? ` for ${slot}` : ''}. ` +
+    `It isn't confirmed yet: ${checker}. ` +
     `You'll hear from us within one working day. Once we confirm, a second email brings your Google Meet link. ` +
     `If you don't hear from us by then, just reply to this email.`;
   const requestIntro = requestIntroFor(esc(firstName), esc(userSlot));
@@ -244,6 +250,7 @@ const sendMeetingRequestEmails = async (booking = {}) => {
     row('Phone', booking.phone) +
     row('Company', booking.companyName || booking.company) +
     row('Service', booking.service) +
+    row('Host', booking.hostName) +
     row('Booked On (IST)', bookedOnOwner) +
     row('Requested Slot (IST)', ownerSlot) +
     row("Visitor's Local Time", userSlot) +
@@ -255,6 +262,7 @@ const sendMeetingRequestEmails = async (booking = {}) => {
   const userHtml = shell(
     'Meeting Request Received',
     row('Name', visitorName) +
+    row('Host', booking.assigneeName) +
     row('Requested on', bookedOnUser) +
     row('Requested Slot', userSlot) +
     row('Duration', '15 Minutes'),
@@ -263,7 +271,8 @@ const sendMeetingRequestEmails = async (booking = {}) => {
 
   const [owner, user] = await Promise.allSettled([
     sendMail({
-      to: ownerEmail(),
+      // The owner, plus the chosen host when it is someone else.
+      to: booking.assigneeEmail ? ownerRecipients(booking.assigneeEmail) : ownerEmail(),
       replyTo: booking.email,
       // Owner's inbox shows the requester, not a generic label: the From
       // display name and the subject both carry the visitor's name.

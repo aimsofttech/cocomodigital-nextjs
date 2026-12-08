@@ -199,6 +199,7 @@ const navigation: NavItem[] = [
     children: [
       { label: 'Contact Us', path: '/contact/contact-us', icon: EnvelopeIcon },
       { label: 'Meeting Requests', path: '/contact/meetings', icon: PhoneIcon },
+      { label: 'Booking Hosts', path: '/contact/booking-hosts', icon: UserGroupIcon },
       { label: 'Booking Availability', path: '/contact/meeting-availability', icon: CalendarDaysIcon },
     ],
   },

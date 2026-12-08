@@ -14,6 +14,9 @@ const {
   slotsForViewerDate,
   validateBookingSlot,
 } = require('../../utils/bookingWindow');
+const {
+  resolveHost, hostForMeeting, availabilityKeyFor, hostSlotKey, meetingFilterFor,
+} = require('../../services/bookingHosts');
 
 /* The public booking page records the services a visitor added to their call
    as a "Cart:" block at the end of `notes`, one "  - <id>" line per service
@@ -84,6 +87,20 @@ const index = async (req, res) => {
     ];
   }
   if (status) filter.status = status;
+
+  /* ?hostId=<id> narrows the list to one booking host. The default host also
+     owns every meeting booked before hosts existed. */
+  if (req.query.hostId) {
+    const resolved = await resolveHost(req.query.hostId, { requireActive: false });
+    if (!resolved.ok) return res.status(resolved.status).json({ status: 'error', message: resolved.message });
+    const hostFilter = meetingFilterFor(resolved.host);
+    if (filter.$or) {
+      filter.$and = [{ $or: filter.$or }, hostFilter];
+      delete filter.$or;
+    } else {
+      Object.assign(filter, hostFilter);
+    }
+  }
 
   const [data, total] = await Promise.all([
     Meeting.find(filter).sort({ [sortField]: sortDir }).skip(skip).limit(limit).lean(),
@@ -216,15 +233,29 @@ const confirm = async (req, res) => {
 };
 
 
-// GET /admin/api/meetings/availability?date=YYYY-MM-DD[&excludeId=]
+// GET /admin/api/meetings/availability?date=YYYY-MM-DD[&excludeId=][&hostId=]
 // Feeds the reschedule picker. `slots` is what the admin configured for that
-// date and `booked` the subset another meeting already holds — both as IST
-// "HH:mm", the zone the reschedule form works in.
+// date and `booked` the subset another meeting already holds — both as
+// "HH:mm" in the host's zone, the zone the reschedule form works in.
+// The schedule and bookings read are the host's own: the host of the meeting
+// being rescheduled (excludeId), else `hostId`, else the default host.
 const availability = async (req, res) => {
   const { date, excludeId } = req.query;
   if (!date) return res.status(400).json({ status: 'error', message: 'date is required' });
 
-  const config = await getAvailabilityConfig();
+  let host;
+  const moving = excludeId && mongoose.Types.ObjectId.isValid(excludeId)
+    ? await Meeting.findById(excludeId).select('hostId').lean()
+    : null;
+  if (moving) {
+    host = await hostForMeeting(moving);
+  } else {
+    const resolved = await resolveHost(req.query.hostId, { requireActive: false });
+    if (!resolved.ok) return res.status(resolved.status).json({ status: 'error', message: resolved.message });
+    host = resolved.host;
+  }
+
+  const config = await getAvailabilityConfig(availabilityKeyFor(host));
   const { configured, slots } = slotsForViewerDate(config, date, config.timezone);
   if (!slots.length) {
     /* No bookable slot: either the day is switched off / has no times, or every
@@ -236,11 +267,14 @@ const availability = async (req, res) => {
       booked: [],
       closed: configured === 0,
       timezone: config.timezone,
+      hostName: host.name,
     });
   }
 
+  // The host's own reservation keys — another host's meeting never blocks.
+  const keyFor = (s) => hostSlotKey(host, s.startUtc);
   const filter = {
-    slot_key: { $in: slots.map((s) => s.slotKey) },
+    slot_key: { $in: slots.map(keyFor) },
     status: { $in: ['pending', 'confirmed'] },
   };
   if (excludeId) filter._id = { $ne: excludeId };
@@ -251,9 +285,10 @@ const availability = async (req, res) => {
   res.json({
     status: 'success',
     slots: slots.map((s) => s.time),
-    booked: slots.filter((s) => bookedKeys.has(s.slotKey)).map((s) => s.time),
+    booked: slots.filter((s) => bookedKeys.has(keyFor(s))).map((s) => s.time),
     closed: false,
     timezone: config.timezone,
+    hostName: host.name,
   });
 };
 
@@ -264,22 +299,24 @@ const reschedule = async (req, res) => {
     return res.status(400).json({ status: 'error', message: 'meetingDate and meetingTime are required' });
   }
 
+  const doc = await Meeting.findById(req.params.id);
+  if (!doc) return res.status(404).json({ status: 'error', message: 'Meeting not found' });
+
   /* Reschedule moves a customer onto a new slot, so it has to honour the same
      availability as a fresh booking — otherwise a disabled day would hold for
-     visitors but not for meetings an admin drags onto it. Admin times are
-     studio wall-clock (the picker's own zone), which is also the zone the
-     configuration is written in. */
-  const config = await getAvailabilityConfig();
-  const slotCheck = await validateBookingSlot(meetingDate, meetingTime, config.timezone);
+     visitors but not for meetings an admin drags onto it. It is the meeting's
+     own host's availability, and admin times are that host's wall-clock (the
+     picker's own zone), which is also the zone the configuration is in. */
+  const host = await hostForMeeting(doc);
+  const availabilityKey = availabilityKeyFor(host);
+  const config = await getAvailabilityConfig(availabilityKey);
+  const slotCheck = await validateBookingSlot(meetingDate, meetingTime, config.timezone, { availabilityKey });
   if (!slotCheck.ok) {
     return res.status(400).json({ status: 'error', message: slotCheck.message });
   }
 
-  const doc = await Meeting.findById(req.params.id);
-  if (!doc) return res.status(404).json({ status: 'error', message: 'Meeting not found' });
-
   const startUtc = slotCheck.startUtc;
-  const slot_key = startUtc.toISOString().slice(0, 16);
+  const slot_key = hostSlotKey(host, startUtc);
   const clash = await Meeting.findOne({
     _id: { $ne: doc._id },
     slot_key,

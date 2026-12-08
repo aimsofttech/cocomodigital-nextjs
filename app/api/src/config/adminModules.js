@@ -118,12 +118,14 @@ const MODULES = [
   {
     key: 'contact',
     label: 'Contact',
-    /* Enquiries and bookings arrive from the website; nothing is created here,
-     * but they are answered, rescheduled and removed. */
-    actions: ['view', 'update', 'delete', 'export'],
+    /* Enquiries and bookings arrive from the website and are answered,
+     * rescheduled and removed here. The one thing created here is a booking
+     * host (a person visitors can book a call with). */
+    actions: ['view', 'create', 'update', 'delete', 'export'],
     routePrefixes: ['/contact'],
     apiPrefixes: [
       '/contact-us', '/free-consultation', '/meetings', '/meeting-availability',
+      '/booking-hosts',
     ],
   },
   {

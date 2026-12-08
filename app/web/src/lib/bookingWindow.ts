@@ -12,6 +12,49 @@
  */
 
 const ENDPOINT = "/content-api/meeting-availability";
+const HOST_ENDPOINT = "/content-api/meeting-host";
+
+/** A person visitors can book a call with, as the API publishes them. */
+export interface BookingHost {
+  id: string;
+  slug: string;
+  name: string;
+  title: string;
+  /** Absolute URL or site path; "" when no photo was uploaded. */
+  photo: string;
+  bio: string;
+  /** The founder — the only host before multi-host booking. */
+  isDefault: boolean;
+}
+
+/**
+ * The person the booking page shows and books — chosen by the API (the host
+ * with the lowest display order in the admin). Name, title and photo all come
+ * from here; nothing about the host is written into the page.
+ *
+ * Returns null when it can't be read; the booking then sends no host and the
+ * API books the default host, exactly as before hosts existed.
+ */
+export async function fetchBookingHost(signal?: AbortSignal): Promise<BookingHost | null> {
+  try {
+    const res = await fetch(HOST_ENDPOINT, { headers: { Accept: "application/json" }, signal });
+    if (!res.ok) throw new Error(String(res.status));
+    const data = await res.json();
+    return data?.data?.id && data.data.name ? (data.data as BookingHost) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** "Priya Sharma" → "PS" — the avatar for a host without a photo. */
+export function hostInitials(name: string): string {
+  return String(name || "")
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]!.toUpperCase())
+    .join("");
+}
 
 export interface AvailabilitySlot {
   /** Wall-clock start in the viewer's own timezone, "HH:mm" (24h). */
@@ -69,10 +112,13 @@ export function localMonthKey(date: Date): string {
 export async function fetchDayAvailability(
   date: string,
   timeZone: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  hostId?: string
 ): Promise<DayAvailability> {
   const qs = new URLSearchParams({ date });
   if (timeZone) qs.set("tz", timeZone);
+  // Whose schedule — omitted, the API answers for the default host.
+  if (hostId) qs.set("host", hostId);
   try {
     const res = await fetch(`${ENDPOINT}?${qs.toString()}`, {
       headers: { Accept: "application/json" },
@@ -101,10 +147,12 @@ export async function fetchDayAvailability(
 export async function fetchOpenDates(
   month: string,
   timeZone: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  hostId?: string
 ): Promise<Set<string> | null> {
   const qs = new URLSearchParams({ month });
   if (timeZone) qs.set("tz", timeZone);
+  if (hostId) qs.set("host", hostId);
   try {
     const res = await fetch(`${ENDPOINT}?${qs.toString()}`, {
       headers: { Accept: "application/json" },

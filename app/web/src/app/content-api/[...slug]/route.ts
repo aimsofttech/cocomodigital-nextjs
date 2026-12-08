@@ -81,6 +81,20 @@ export async function GET(
     }
   }
 
+  // The person the booking page shows and books (name, title, photo) —
+  // proxied to the Express API, which picks them by display order.
+  if (seg[0] === "meeting-host") {
+    try {
+      const res = await fetch(`${API_BASE}/contact/host`, { cache: "no-store" });
+      const data = await res.json().catch(() => ({}));
+      return NextResponse.json(data, { status: res.status });
+    } catch {
+      // Unreadable → the page sends no host, and the API books the default
+      // host, which is what it does with no host given.
+      return NextResponse.json({ status: "error", message: "Upstream request failed" }, { status: 502 });
+    }
+  }
+
   const collection = seg[0];
   if (!collection) return NextResponse.json(emptyList);
 

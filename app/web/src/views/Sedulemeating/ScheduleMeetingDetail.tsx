@@ -7,11 +7,8 @@ import { useCart } from "@/src/lib/cart";
 import { FaRegClock, FaVideo, FaGlobeAsia, FaArrowLeft } from "react-icons/fa";
 import ScheduleMeeting   from "./ScheduleMeeting";
 import BookingConfirmed  from "./BookingConfirmed";
-import { s3Url } from "@/src/lib/s3";
-
-/* ── constants ──────────────────────────────────────────────── */
-const HOST_PHOTO_URL =
-  s3Url("book-a-call/1761986854_anil%20mahato%20marketing.png");
+import { HostAvatar, HostLine } from "./hostDisplay";
+import type { BookingHost } from "@/src/lib/bookingWindow";
 
 /* ── helpers ────────────────────────────────────────────────── */
 function formatLongDate(d) {
@@ -81,6 +78,9 @@ const ScheduleMeetingDetails = () => {
      on one re-derived from a wall-clock string (which is ambiguous across a
      DST fall-back hour). */
   const [pickedStartUtc, setPickedStartUtc] = useState<string>("");
+  /* The host shown on the picker (from the API). null = it couldn't be
+     loaded; no host is sent and the API books the default host. */
+  const [pickedHost, setPickedHost] = useState<BookingHost | null>(null);
   const [bookingInfo,  setBookingInfo]  = useState<Record<string, string>>({});
 
   useEffect(() => {
@@ -93,6 +93,7 @@ const ScheduleMeetingDetails = () => {
     setPickedTime(navOnce.time);
     setPickedTz(navOnce.timeZone || "");
     setPickedStartUtc(navOnce.startUtc || "");
+    setPickedHost(navOnce.host || null);
     setStage("form");
   }, [navOnce]);
 
@@ -112,7 +113,8 @@ const ScheduleMeetingDetails = () => {
   const [submitting,  setSubmitting]  = useState(false);
 
   /* Called by <ScheduleMeeting onConfirm={…}> when user confirms a slot */
-  const handleTimeConfirmed = useCallback((date: Date, time: string, tz: string, startUtc: string) => {
+  const handleTimeConfirmed = useCallback((date: Date, time: string, tz: string, startUtc: string, host: BookingHost | null) => {
+    setPickedHost(host || null);
     setPickedDate(date);
     setPickedTime(time);
     setPickedTz(tz);
@@ -190,6 +192,8 @@ const ScheduleMeetingDetails = () => {
           phone:       formData.phone || "",
           service:     cartItems?.[0]?.title || "Discovery Call",
           source_page: "/ScheduleMeeting",
+          // Who the call is with — omitted for the default host / fallback.
+          ...(pickedHost?.id ? { host_id: pickedHost.id } : {}),
           // Structured slot fields so the notification emails render cleanly.
           meeting_date:     finalDate,
           meeting_time:     t24,
@@ -229,6 +233,9 @@ const ScheduleMeetingDetails = () => {
         fullName:  `${formData.firstName} ${formData.lastName}`.trim(),
         firstName: formData.firstName,
         email:     formData.email,
+        hostName:  pickedHost?.name || "",
+        hostTitle: pickedHost?.title || "",
+        hostPhoto: pickedHost ? (pickedHost.photo || "") : "",
       });
       setStage("confirmed");
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -243,7 +250,7 @@ const ScheduleMeetingDetails = () => {
      STAGE 1 — Time picker
   ══════════════════════════════════════════════════════ */
   if (stage === "picker") {
-    return <ScheduleMeeting onConfirm={handleTimeConfirmed} />;
+    return <ScheduleMeeting onConfirm={handleTimeConfirmed} initialHost={pickedHost} />;
   }
 
   /* ══════════════════════════════════════════════════════
@@ -257,6 +264,9 @@ const ScheduleMeetingDetails = () => {
         timeZone={bookingInfo.timeZone}
         fullName={bookingInfo.fullName}
         email={bookingInfo.email}
+        host={bookingInfo.hostName
+          ? { name: bookingInfo.hostName, title: bookingInfo.hostTitle, photo: bookingInfo.hostPhoto }
+          : null}
       />
     );
   }
@@ -284,19 +294,11 @@ const ScheduleMeetingDetails = () => {
           </div>
 
           <div className="schedule-host-portrait-wrap">
-            <Image
-              src={HOST_PHOTO_URL}
-              alt="Anil Mahato"
-              className="schedule-host-portrait"
-              width={200}
-              height={200}
-            />
+            <HostAvatar host={pickedHost} />
           </div>
 
           <h1 className="schedule-meeting-name">15-Min Discovery Call</h1>
-          <p className="schedule-host-line">
-            with <strong>Anil Mahato</strong>, Founder
-          </p>
+          <HostLine host={pickedHost} />
 
           <ul className="schedule-host-meta">
             <li><FaRegClock aria-hidden="true" /><span>15 min</span></li>

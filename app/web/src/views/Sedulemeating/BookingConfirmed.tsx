@@ -23,6 +23,7 @@ import {
 import { openMailto } from "../../lib/email";
 import { s3Url } from "@/src/lib/s3";
 import { teamWhatsappLink } from "@/src/lib/contact";
+import { hostInitials } from "@/src/lib/bookingWindow";
 
 
 const DIRECT_EMAIL = "anil@cocomadigital.com";
@@ -71,9 +72,13 @@ interface BookingConfirmedProps {
   timeZone?: string;
   fullName?: string;
   email?: string;
+  /** The person the call was booked with (from Admin → Booking Hosts).
+      Omitted/null — the host couldn't be loaded — the page reads exactly as
+      it did before hosts existed. */
+  host?: { name: string; title?: string; photo?: string } | null;
 }
 
-const BookingConfirmed = ({ date: dateProp, time: timeProp, timeZone: tzProp, fullName: nameProp, email: emailProp }: BookingConfirmedProps = {}) => {
+const BookingConfirmed = ({ date: dateProp, time: timeProp, timeZone: tzProp, fullName: nameProp, email: emailProp, host: hostProp }: BookingConfirmedProps = {}) => {
   const location = useLocation();
   const loc = location.state || {};
   const date      = dateProp    ?? loc.date;
@@ -81,6 +86,11 @@ const BookingConfirmed = ({ date: dateProp, time: timeProp, timeZone: tzProp, fu
   const timeZone  = tzProp      ?? loc.timeZone;
   const fullName  = nameProp    ?? loc.fullName;
   const email     = emailProp   ?? loc.email;
+  const host      = hostProp?.name ? hostProp : null;
+  const hostName  = host?.name || "";
+  const hostLine  = host
+    ? `${host.name}${host.title ? `, ${host.title}` : ""}, Cocoma Digital`
+    : "Anil Mahato, Founder, Cocoma Digital";
 
   // Build the calendar event details once — feeds all three buttons.
   const calendarEvent = useMemo(() => {
@@ -89,12 +99,12 @@ const BookingConfirmed = ({ date: dateProp, time: timeProp, timeZone: tzProp, fu
     return {
       title: "15-Min Discovery Call · Cocoma Digital",
       description:
-        "15-min discovery call with Anil Mahato (Founder, Cocoma Digital). Google Meet link will be in the calendar invite emailed to you.",
+        `15-min discovery call with ${hostName ? `${hostName} (Cocoma Digital)` : "Anil Mahato (Founder, Cocoma Digital)"}. Google Meet link will be in the calendar invite emailed to you.`,
       location: "Google Meet (link in invite)",
       start,
       durationMinutes: 15,
     };
-  }, [date, time]);
+  }, [date, time, hostName]);
 
   const dateLine = date && time ? `${formatLongDate(date)} at ${time}` : null;
 
@@ -112,8 +122,9 @@ const BookingConfirmed = ({ date: dateProp, time: timeProp, timeZone: tzProp, fu
             <span className="bg-highlight-yellow bg-[length:100%_100%] bg-no-repeat px-[0.15em] box-decoration-clone">request is in</span>.
           </h1>
           <p className="booking-confirmed-sub">
-            This time isn&apos;t confirmed yet. Anil checks every request
-            personally, usually within one working day. We&apos;ve emailed{" "}
+            This time isn&apos;t confirmed yet.{" "}
+            {host ? `${host.name.split(" ")[0]} checks every request personally` : "Anil checks every request personally"},
+            usually within one working day. We&apos;ve emailed{" "}
             <strong>{email || "your inbox"}</strong> to say we received it, and a
             second email with your Google Meet link follows once we confirm.
           </p>
@@ -126,18 +137,29 @@ const BookingConfirmed = ({ date: dateProp, time: timeProp, timeZone: tzProp, fu
             aria-label="Booking summary"
           >
             <div className="booking-confirmed-summary-host">
-              <img
-                src={HOST_PHOTO_URL}
-                alt="Anil Mahato"
-                className="booking-confirmed-summary-portrait"
-                loading="lazy"
-              />
+              {host && !host.photo ? (
+                <span
+                  className="booking-confirmed-summary-portrait schedule-host-initials"
+                  role="img"
+                  aria-label={host.name}
+                >
+                  {hostInitials(host.name)}
+                </span>
+              ) : (
+                <img
+                  src={host?.photo || HOST_PHOTO_URL}
+                  alt={host?.name || "Anil Mahato"}
+                  className="booking-confirmed-summary-portrait"
+                  loading="lazy"
+                />
+              )}
               <div>
                 <p className="booking-confirmed-summary-eyebrow">
                   15-Min Discovery Call
                 </p>
                 <p className="booking-confirmed-summary-host-name">
-                  with <strong>Anil Mahato</strong>, Founder, Cocoma Digital
+                  with <strong>{host ? host.name : "Anil Mahato"}</strong>
+                  {hostLine.slice((host ? host.name : "Anil Mahato").length)}
                 </p>
               </div>
             </div>

@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
+  bookingHostApi,
   meetingAvailabilityApi,
   type AvailabilityConfig,
   type AvailabilityDay,
+  type AvailabilityOverride,
+  type BookingHost,
 } from '@/services/adminApi';
 import PageHeader from '@/components/ui/PageHeader';
 import ContentLoader from '@/components/ui/ContentLoader';
@@ -10,18 +14,23 @@ import Tooltip from '@/components/ui/Tooltip';
 import {
   ArrowPathIcon, CheckIcon, ClockIcon, DocumentDuplicateIcon,
   ChevronDownIcon, GlobeAltIcon, NoSymbolIcon, PlusIcon, XMarkIcon,
+  CalendarDaysIcon, UserIcon,
 } from '@heroicons/react/24/outline';
 import toast from 'react-hot-toast';
 
 /**
- * The booking schedule visitors see: which weekdays are open, and which
- * 15-minute slots each one offers.
+ * The booking schedule visitors see for ONE booking host: which weekdays are
+ * open, which 15-minute slots each one offers, closed dates, and
+ * date-specific hours.
  *
- * Everything on this page comes from (and goes back to) a single
- * `meeting_availability` document. The public Book-a-Call picker and the
- * reschedule form both read it through the API, so a save here changes what
- * visitors can book without a deploy — and the booking endpoint enforces the
- * same rules, so hiding a slot really does make it unbookable.
+ * Everything on this page comes from (and goes back to) that host's
+ * `meeting_availability` document — each host has their own, so editing one
+ * never changes another's. The public Book-a-Call picker and the reschedule
+ * form both read it through the API, so a save here changes what visitors can
+ * book without a deploy — and the booking endpoint enforces the same rules,
+ * so hiding a slot really does make it unbookable.
+ *
+ * `?host=<id>` picks the host; without it, the default host is shown.
  */
 
 // Monday-first, which is how the calendar and a working week read — the
@@ -57,6 +66,51 @@ const cloneDays = (days: AvailabilityDay[]): AvailabilityDay[] =>
 
 const sameDays = (a: AvailabilityDay[], b: AvailabilityDay[]): boolean =>
   JSON.stringify(a) === JSON.stringify(b);
+
+const cloneOverrides = (list: AvailabilityOverride[] = []): AvailabilityOverride[] =>
+  list.map((o) => ({ date: o.date, slots: [...o.slots] }))
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+
+/** Weekday (0 = Sunday) of a "YYYY-MM-DD" date, read as written. */
+const weekdayOfDate = (dateStr: string): number => {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+};
+
+/* A short list for the zone picker. Any IANA name can be typed — the API
+   validates it. */
+const COMMON_TIMEZONES = [
+  'Asia/Kolkata', 'Asia/Dubai', 'Asia/Singapore', 'Europe/London', 'Europe/Berlin',
+  'America/New_York', 'America/Chicago', 'America/Los_Angeles', 'Australia/Sydney', 'UTC',
+];
+
+/** The 15-minute grid — one button per slot, click to show/hide. */
+function SlotGrid({
+  allSlots, selected, onToggle,
+}: { allSlots: string[]; selected: Set<string>; onToggle: (slot: string) => void }) {
+  return (
+    <div className="grid grid-cols-4 sm:grid-cols-6 lg:grid-cols-8 gap-1.5">
+      {allSlots.map((slot) => {
+        const on = selected.has(slot);
+        return (
+          <button
+            key={slot}
+            type="button"
+            aria-pressed={on}
+            onClick={() => onToggle(slot)}
+            className={`text-[11px] font-semibold py-1.5 rounded-md border transition-colors ${
+              on
+                ? 'bg-green-600 text-white border-green-600 hover:bg-green-700'
+                : 'bg-white text-gray-400 border-gray-200 hover:border-gray-400'
+            }`}
+          >
+            {slot}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 // The "Apply to every day" presets aren't stored anywhere — a preset counts as
 // active whenever the schedule on screen already matches what clicking it would
@@ -285,26 +339,77 @@ function DayCard({
           )}
 
           {/* The 15-minute grid — one button per slot, click to show/hide */}
-          <div className="grid grid-cols-4 sm:grid-cols-6 lg:grid-cols-8 gap-1.5">
-            {allSlots.map((slot) => {
-              const on = selected.has(slot);
-              return (
-                <button
-                  key={slot}
-                  type="button"
-                  aria-pressed={on}
-                  onClick={() => toggleSlot(slot)}
-                  className={`text-[11px] font-semibold py-1.5 rounded-md border transition-colors ${
-                    on
-                      ? 'bg-green-600 text-white border-green-600 hover:bg-green-700'
-                      : 'bg-white text-gray-400 border-gray-200 hover:border-gray-400'
-                  }`}
-                >
-                  {slot}
-                </button>
-              );
-            })}
+          <SlotGrid allSlots={allSlots} selected={selected} onToggle={toggleSlot} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** One date-specific-hours entry: summary row, expandable slot grid. */
+function OverrideCard({
+  override, allSlots, weekdayName, past, onChange, onRemove,
+}: {
+  override: AvailabilityOverride;
+  allSlots: string[];
+  weekdayName: string;
+  past: boolean;
+  onChange: (next: AvailabilityOverride) => void;
+  onRemove: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const selected = useMemo(() => new Set(override.slots), [override.slots]);
+  const setSlots = (slots: string[]) => onChange({ ...override, slots: [...new Set(slots)].sort() });
+  const summary = override.slots.length
+    ? summarise({ weekday: 0, enabled: true, slots: override.slots }, allSlots)
+    : 'Closed all day';
+
+  return (
+    <div className={`rounded-lg border ${past ? 'border-gray-200 bg-gray-50' : 'border-blue-200 bg-blue-50/40'}`}>
+      <div className="flex items-center gap-3 px-3 py-2">
+        <div className="min-w-0 flex-1">
+          <p className={`text-sm font-semibold ${past ? 'text-gray-400' : 'text-gray-900'}`}>
+            {fmtDate(override.date)}
+            {past && <span className="font-normal text-gray-400"> · past</span>}
+          </p>
+          <p className="text-xs text-gray-500">{summary} · replaces {weekdayName}&apos;s hours</p>
+        </div>
+        <button type="button" onClick={() => setOpen((v) => !v)}
+          className="flex items-center gap-1 text-xs font-medium text-gray-600 hover:text-gray-900 px-2 py-1 rounded"
+          aria-expanded={open}>
+          {open ? 'Hide times' : 'Edit times'}
+          <ChevronDownIcon className={`w-4 h-4 transition-transform ${open ? 'rotate-180' : ''}`} />
+        </button>
+        <Tooltip content={`Remove — ${fmtDate(override.date)} follows ${weekdayName}'s hours again`}>
+          <button type="button" onClick={onRemove} aria-label={`Remove hours for ${fmtDate(override.date)}`}
+            className="rounded-full p-1 text-gray-500 hover:bg-red-100 hover:text-red-700">
+            <XMarkIcon className="w-4 h-4" strokeWidth={2.5} />
+          </button>
+        </Tooltip>
+      </div>
+      {open && (
+        <div className="border-t border-gray-100 px-3 py-3 space-y-2">
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={() => setSlots([])}
+              className="text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-red-50 text-red-600 hover:bg-red-100">
+              Closed all day
+            </button>
+            <button type="button" onClick={() => setSlots(allSlots.filter((s) => s >= BUSINESS_FROM && s <= BUSINESS_TO))}
+              className="text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200">
+              10:00 AM – 6:45 PM
+            </button>
+            <button type="button" onClick={() => setSlots([...allSlots])}
+              className="text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200">
+              All 24h
+            </button>
           </div>
+          <SlotGrid
+            allSlots={allSlots}
+            selected={selected}
+            onToggle={(slot) => setSlots(selected.has(slot)
+              ? override.slots.filter((s) => s !== slot)
+              : [...override.slots, slot])}
+          />
         </div>
       )}
     </div>
@@ -312,6 +417,14 @@ function DayCard({
 }
 
 export default function MeetingAvailability() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const hostParam = searchParams.get('host') || '';
+  const [hosts, setHosts] = useState<BookingHost[]>([]);
+  const [overrides, setOverrides] = useState<AvailabilityOverride[]>([]);
+  const [savedOverrides, setSavedOverrides] = useState<AvailabilityOverride[]>([]);
+  const [dateToOverride, setDateToOverride] = useState('');
+  const [timezone, setTimezone] = useState('');
+  const [savedTimezone, setSavedTimezone] = useState('');
   const [config, setConfig] = useState<AvailabilityConfig | null>(null);
   const [days, setDays] = useState<AvailabilityDay[]>([]);
   const [savedDays, setSavedDays] = useState<AvailabilityDay[]>([]);
@@ -323,29 +436,54 @@ export default function MeetingAvailability() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [expanded, setExpanded] = useState<number | null>(null);
+  const [copyingDefault, setCopyingDefault] = useState(false);
+
+  /* Everything the page edits, reset from a freshly loaded or saved config. */
+  const applyConfig = (cfg: AvailabilityConfig) => {
+    setConfig(cfg);
+    setDays(cloneDays(cfg.days));
+    setSavedDays(cloneDays(cfg.days));
+    setMinNotice(cfg.minNoticeMinutes ?? 0);
+    setSavedMinNotice(cfg.minNoticeMinutes ?? 0);
+    setBlockedDates([...(cfg.blockedDates ?? [])].sort());
+    setSavedBlockedDates([...(cfg.blockedDates ?? [])].sort());
+    setOverrides(cloneOverrides(cfg.dateOverrides));
+    setSavedOverrides(cloneOverrides(cfg.dateOverrides));
+    setTimezone(cfg.timezone);
+    setSavedTimezone(cfg.timezone);
+  };
+
+  useEffect(() => {
+    bookingHostApi.getAll()
+      .then(({ data: res }: any) => setHosts(res.data || []))
+      .catch(() => { /* the selector just stays hidden; the default host still loads */ });
+  }, []);
 
   const load = useCallback(() => {
     setLoading(true);
-    meetingAvailabilityApi.get()
+    setExpanded(null);
+    meetingAvailabilityApi.get(hostParam || undefined)
       .then(({ data: res }: any) => {
         const cfg: AvailabilityConfig = res.data;
-        setConfig(cfg);
-        setDays(cloneDays(cfg.days));
-        setSavedDays(cloneDays(cfg.days));
-        setMinNotice(cfg.minNoticeMinutes ?? 0);
-        setSavedMinNotice(cfg.minNoticeMinutes ?? 0);
-        setBlockedDates([...(cfg.blockedDates ?? [])].sort());
-        setSavedBlockedDates([...(cfg.blockedDates ?? [])].sort());
+        applyConfig(cfg);
       })
-      .catch(() => toast.error('Failed to load booking availability'))
+      .catch((e: any) => toast.error(e?.response?.data?.message || 'Failed to load booking availability'))
       .finally(() => setLoading(false));
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hostParam]);
 
   useEffect(() => { load(); }, [load]);
 
   const dirty = !sameDays(days, savedDays)
     || minNotice !== savedMinNotice
-    || !sameList(blockedDates, savedBlockedDates);
+    || !sameList(blockedDates, savedBlockedDates)
+    || JSON.stringify(overrides) !== JSON.stringify(savedOverrides)
+    || timezone !== savedTimezone;
+
+  const switchHost = (id: string) => {
+    if (dirty && !window.confirm('Discard unsaved changes to this schedule?')) return;
+    setSearchParams(id ? { host: id } : {});
+  };
 
   // Warn before a tab close drops unsaved schedule edits.
   useEffect(() => {
@@ -372,22 +510,35 @@ export default function MeetingAvailability() {
   const applyToAll = (patch: (day: AvailabilityDay) => AvailabilityDay) =>
     setDays((prev) => prev.map(patch));
 
+  /* Load the default host's weekly hours (days incl. weekends, slots,
+     timezone, notice) into this host's form. Not saved until "Save changes";
+     this host's blocked dates and date-specific hours are left as they are. */
+  const copyDefaultWeek = async () => {
+    if (copyingDefault) return;
+    setCopyingDefault(true);
+    try {
+      const { data: res }: any = await meetingAvailabilityApi.get();
+      const base = res.data as AvailabilityConfig;
+      setDays(cloneDays(base.days));
+      setTimezone(base.timezone);
+      setMinNotice(base.minNoticeMinutes ?? 0);
+      toast.success(`Copied ${base.host?.name || 'the default host'}'s weekly hours — click Save changes to apply`);
+    } catch (e: any) {
+      toast.error(e?.response?.data?.message || 'Failed to load the default schedule');
+    } finally {
+      setCopyingDefault(false);
+    }
+  };
+
   const save = async () => {
     if (saving) return;
     setSaving(true);
     try {
       const { data: res }: any = await meetingAvailabilityApi.update({
-        days, minNoticeMinutes: minNotice, blockedDates,
-      });
-      const cfg: AvailabilityConfig = res.data;
-      setConfig(cfg);
-      setDays(cloneDays(cfg.days));
-      setSavedDays(cloneDays(cfg.days));
-      setMinNotice(cfg.minNoticeMinutes ?? 0);
-      setSavedMinNotice(cfg.minNoticeMinutes ?? 0);
-      setBlockedDates([...(cfg.blockedDates ?? [])].sort());
-      setSavedBlockedDates([...(cfg.blockedDates ?? [])].sort());
-      toast.success('Booking availability updated — visitors see it immediately');
+        days, minNoticeMinutes: minNotice, blockedDates, dateOverrides: overrides, timezone,
+      }, config?.host?.id || hostParam || undefined);
+      applyConfig(res.data as AvailabilityConfig);
+      toast.success(`${res.message || 'Booking availability updated'} — visitors see it immediately`);
     } catch (e: any) {
       toast.error(e?.response?.data?.message || 'Failed to save availability');
     } finally {
@@ -395,7 +546,7 @@ export default function MeetingAvailability() {
     }
   };
 
-  if (loading) return <ContentLoader />;
+  if (loading && !config) return <ContentLoader />;
   if (!config) {
     return (
       <div>
@@ -432,6 +583,25 @@ export default function MeetingAvailability() {
   const unblockDate = (date: string) =>
     setBlockedDates((prev) => prev.filter((d) => d !== date));
 
+  /* A new date-specific entry starts from that weekday's current hours, so
+     the admin only edits the difference. */
+  const addOverride = (date: string) => {
+    if (!date) { toast.error('Pick a date first.'); return; }
+    if (overrides.some((o) => o.date === date)) {
+      toast.error(`${fmtDate(date)} already has its own hours.`);
+      return;
+    }
+    const weekday = days.find((d) => d.weekday === weekdayOfDate(date));
+    const slots = weekday && weekday.enabled ? [...weekday.slots] : [];
+    setOverrides((prev) => cloneOverrides([...prev, { date, slots }]));
+    setDateToOverride('');
+  };
+  const updateOverride = (next: AvailabilityOverride) =>
+    setOverrides((prev) => prev.map((o) => (o.date === next.date ? next : o)));
+  const removeOverride = (date: string) =>
+    setOverrides((prev) => prev.filter((o) => o.date !== date));
+  const pastOverrides = overrides.filter((o) => o.date < today);
+
   const businessSlots = allSlots.filter((s) => s >= BUSINESS_FROM && s <= BUSINESS_TO);
   const allEnabled = days.length > 0 && days.every((d) => d.enabled);
   const allDisabled = days.length > 0 && days.every((d) => !d.enabled);
@@ -441,7 +611,7 @@ export default function MeetingAvailability() {
   return (
     <div>
       <PageHeader
-        title="Booking Availability"
+        title={config.host ? `Booking Availability — ${config.host.name}` : 'Booking Availability'}
         breadcrumbs={[{ label: 'Contact' }, { label: 'Availability' }]}
         actions={
           <>
@@ -450,6 +620,8 @@ export default function MeetingAvailability() {
                 setDays(cloneDays(savedDays));
                 setMinNotice(savedMinNotice);
                 setBlockedDates([...savedBlockedDates]);
+                setOverrides(cloneOverrides(savedOverrides));
+                setTimezone(savedTimezone);
               }}
               disabled={!dirty || saving}
               className="btn-secondary inline-flex items-center gap-1.5 disabled:opacity-50"
@@ -467,14 +639,63 @@ export default function MeetingAvailability() {
         }
       />
 
+      {/* ── Whose schedule ── */}
+      <div className="card p-4 mb-5 flex flex-wrap items-center gap-3">
+        <UserIcon className="w-5 h-5 text-gray-400 flex-shrink-0" />
+        <label htmlFor="av-host" className="text-sm text-gray-600">Schedule for</label>
+        <select
+          id="av-host"
+          value={config.host?.id || hostParam}
+          onChange={(e) => switchHost(e.target.value)}
+          disabled={!hosts.length || saving}
+          className="text-sm border border-gray-200 rounded-lg px-2 py-1.5 min-w-[14rem]"
+        >
+          {!hosts.length && config.host && <option value={config.host.id}>{config.host.name}</option>}
+          {hosts.map((h) => (
+            <option key={h._id} value={h._id}>
+              {h.name}{h.isDefault ? ' (default)' : ''}{h.active ? '' : ' — inactive'}
+            </option>
+          ))}
+        </select>
+        {loading && <span className="text-xs text-gray-400">Loading…</span>}
+        {config.host && !config.host.isDefault && (
+          <button
+            type="button"
+            onClick={copyDefaultWeek}
+            disabled={copyingDefault || saving}
+            className="btn-secondary inline-flex items-center gap-1.5 text-xs disabled:opacity-50"
+            title="Same days (weekends included), times and timezone as the default host"
+          >
+            <DocumentDuplicateIcon className="w-4 h-4" />
+            {copyingDefault ? 'Copying…' : `Copy ${hosts.find((h) => h.isDefault)?.name || 'default host'}'s weekly hours`}
+          </button>
+        )}
+        <span className="text-xs text-gray-500">
+          Each person&apos;s schedule is separate — saving here never changes anyone else&apos;s.
+        </span>
+        <Link to="/contact/booking-hosts" className="ml-auto text-xs font-semibold text-blue-600 hover:underline">
+          Manage hosts →
+        </Link>
+      </div>
+
       {/* ── How this works ── */}
       <div className="card p-4 mb-5 space-y-3">
         <div className="flex flex-wrap items-start gap-x-6 gap-y-3">
-          <div className="flex items-center gap-2 text-sm">
+          <div className="flex flex-wrap items-center gap-2 text-sm">
             <GlobeAltIcon className="w-5 h-5 text-gray-400 flex-shrink-0" />
+            <span className="text-gray-600">Times below are</span>
+            <input
+              list="av-timezones"
+              value={timezone}
+              onChange={(e) => setTimezone(e.target.value.trim())}
+              aria-label="Schedule timezone"
+              className="text-sm font-semibold text-gray-900 border border-gray-200 rounded-lg px-2 py-1 w-48"
+            />
+            <datalist id="av-timezones">
+              {COMMON_TIMEZONES.map((z) => <option key={z} value={z} />)}
+            </datalist>
             <span className="text-gray-600">
-              Times below are <strong className="text-gray-900">{config.timezone}</strong> — visitors
-              see them converted to their own timezone automatically.
+              — visitors see them converted to their own timezone automatically.
             </span>
           </div>
           <div className="flex items-center gap-2 text-sm">
@@ -622,6 +843,68 @@ export default function MeetingAvailability() {
                 </span>
               );
             })}
+          </div>
+        )}
+      </div>
+
+      {/* ── Date-specific hours ── */}
+      <div className="card p-4 mb-5 space-y-3">
+        <div className="flex items-start gap-2">
+          <CalendarDaysIcon className="w-5 h-5 text-gray-400 flex-shrink-0 mt-0.5" />
+          <div>
+            <p className="text-sm font-semibold text-gray-900">Date-specific hours</p>
+            <p className="text-xs text-gray-500 mt-0.5">
+              Give one date its own times — open a Saturday, finish early on a Friday, or hide a few
+              slots. The times you set replace that weekday&apos;s for that date only; remove the entry to
+              go back to the weekly schedule. A blocked date above stays closed regardless.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="date"
+            value={dateToOverride}
+            min={today}
+            onChange={(e) => setDateToOverride(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addOverride(dateToOverride); } }}
+            aria-label="Date to set hours for"
+            className="text-xs border border-gray-200 rounded-lg px-2 py-1.5"
+          />
+          <button
+            type="button"
+            onClick={() => addOverride(dateToOverride)}
+            disabled={!dateToOverride}
+            className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-blue-600 text-white shadow-sm hover:bg-blue-700 disabled:opacity-50"
+          >
+            <PlusIcon className="w-3.5 h-3.5" strokeWidth={2.5} /> Set hours for this date
+          </button>
+          {!!pastOverrides.length && (
+            <button
+              type="button"
+              onClick={() => setOverrides((prev) => prev.filter((o) => o.date >= today))}
+              className="text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200"
+            >
+              Clear {pastOverrides.length} past date{pastOverrides.length === 1 ? '' : 's'}
+            </button>
+          )}
+        </div>
+
+        {overrides.length === 0 ? (
+          <p className="text-xs text-gray-400">No date-specific hours — every date follows the weekly schedule.</p>
+        ) : (
+          <div className="space-y-2">
+            {overrides.map((o) => (
+              <OverrideCard
+                key={o.date}
+                override={o}
+                allSlots={allSlots}
+                weekdayName={names[weekdayOfDate(o.date)]}
+                past={o.date < today}
+                onChange={updateOverride}
+                onRemove={() => removeOverride(o.date)}
+              />
+            ))}
           </div>
         )}
       </div>

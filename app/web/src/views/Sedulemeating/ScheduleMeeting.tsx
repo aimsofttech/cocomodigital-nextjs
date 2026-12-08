@@ -8,21 +8,23 @@ import {
   CLOSED_DAY_MESSAGE,
   NO_SLOTS_LEFT_MESSAGE,
   fetchDayAvailability,
+  fetchBookingHost,
   fetchOpenDates,
   localDateKey,
   localMonthKey,
   viewerTimeZone,
+  type BookingHost,
 } from "@/src/lib/bookingWindow";
-import { s3Url } from "@/src/lib/s3";
-
-
-
-const HOST_PHOTO_URL =
-  s3Url("book-a-call/1761986854_anil%20mahato%20marketing.png");
+import { HostAvatar, HostLine } from "./hostDisplay";
 
 /* Which days are open and which 15-minute slots each one offers is the admin's
    configuration, fetched from the API — nothing about the window is decided
-   here. See src/lib/bookingWindow.ts for the client. */
+   here. See src/lib/bookingWindow.ts for the client.
+
+   The host shown on the card (name, title, photo) is fetched too: the API
+   picks the host with the lowest display order in Admin → Booking Hosts, and
+   every availability request and the booking itself name that host. If it
+   can't be loaded, no host is sent and the API answers for the default host. */
 
 function formatSlot(slot, hour12) {
   return slot.toLocaleTimeString([], {
@@ -41,16 +43,28 @@ function formatLongDate(date) {
   });
 }
 
-const ScheduleMeeting = ({ onConfirm = null }: { onConfirm?: ((date: Date, time: string, tz: string, startUtc: string) => void) | null }) => {
+const ScheduleMeeting = ({
+  onConfirm = null,
+  initialHost = null,
+}: {
+  onConfirm?: ((date: Date, time: string, tz: string, startUtc: string, host: BookingHost | null) => void) | null;
+  /** The host already loaded by the form step ("Change time"), so the card
+      doesn't blank out while it is fetched again. */
+  initialHost?: BookingHost | null;
+}) => {
   /* Opens on today. If the admin has today switched off, the first effect that
      sees the month's open dates moves the selection to the next open one. */
   const [selectedDate, setSelectedDate] = useState(() => new Date());
   const [selectedSlot, setSelectedSlot] = useState(null); // an API slot object
+  /* undefined while loading, null if it couldn't be read (no host is sent,
+     so the API answers for the default host), otherwise the host. */
+  const [host, setHost] = useState<BookingHost | null | undefined>(initialHost || undefined);
   const [timezone, setTimezone] = useState("");
   /* Day availability straight from the API — slot list and booked flags. */
   const [dayAvail, setDayAvail] = useState(null);
-  /* Open dates per visible month, keyed "YYYY-MM". A month absent from here
-     hasn't loaded yet; its dates stay clickable rather than falsely disabled. */
+  /* Open dates per host and visible month, keyed "<host>:YYYY-MM". A month
+     absent from here hasn't loaded yet; its dates stay clickable rather than
+     falsely disabled. */
   const [openDatesByMonth, setOpenDatesByMonth] = useState({});
   const [activeMonth, setActiveMonth] = useState(() => localMonthKey(new Date()));
   const [slotsLoading, setSlotsLoading] = useState(false);
@@ -81,22 +95,40 @@ const ScheduleMeeting = ({ onConfirm = null }: { onConfirm?: ((date: Date, time:
     setMounted(true);
   }, []);
 
-  const selectedKey = useMemo(() => localDateKey(selectedDate), [selectedDate]);
-  const openDates = openDatesByMonth[activeMonth];
-
-  /* Which dates in the month the calendar may offer. Fetched per month and
-     cached, so paging back to a month already seen costs nothing. */
+  /* Load the host — the card and the calendar both belong to them. */
   useEffect(() => {
-    if (!mounted || openDatesByMonth[activeMonth] !== undefined) return;
+    if (!mounted) return;
     const ctrl = new AbortController();
-    fetchOpenDates(activeMonth, timezone, ctrl.signal).then((set) => {
+    fetchBookingHost(ctrl.signal).then((h) => {
+      if (!ctrl.signal.aborted) setHost(h);
+    });
+    return () => ctrl.abort();
+  }, [mounted]);
+
+  const hostId = host?.id || "";
+  /* The calendar may load once we know whose calendar it is. */
+  const calendarReady = mounted && host !== undefined;
+
+  const selectedKey = useMemo(() => localDateKey(selectedDate), [selectedDate]);
+  const monthCacheKey = (month) => `${hostId || "default"}:${month}`;
+  const openDates = openDatesByMonth[monthCacheKey(activeMonth)];
+
+  /* Which dates in the month the calendar may offer. Fetched per host and
+     month and cached, so paging back to a month already seen costs nothing. */
+  useEffect(() => {
+    const key = monthCacheKey(activeMonth);
+    if (!calendarReady || openDatesByMonth[key] !== undefined) return;
+    const ctrl = new AbortController();
+    fetchOpenDates(activeMonth, timezone, ctrl.signal, hostId || undefined).then((set) => {
       if (ctrl.signal.aborted) return;
       // null (feed unreachable) is stored as null, which tileDisabled reads as
       // "unknown" and leaves every date clickable.
-      setOpenDatesByMonth((prev) => ({ ...prev, [activeMonth]: set }));
+      setOpenDatesByMonth((prev) => ({ ...prev, [key]: set }));
     });
     return () => ctrl.abort();
-  }, [mounted, activeMonth, timezone, openDatesByMonth]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [calendarReady, activeMonth, timezone, openDatesByMonth, hostId]);
+
 
   /* Land the visitor on a day they can actually book. Runs once, after the
      first month's open dates arrive — today may be switched off. */
@@ -121,10 +153,10 @@ const ScheduleMeeting = ({ onConfirm = null }: { onConfirm?: ((date: Date, time:
      Re-runs on every date change, so a slot taken elsewhere shows up as booked
      the next time the day is opened. */
   useEffect(() => {
-    if (!mounted) return;
+    if (!calendarReady) return;
     const ctrl = new AbortController();
     setSlotsLoading(true);
-    fetchDayAvailability(selectedKey, timezone, ctrl.signal).then((data) => {
+    fetchDayAvailability(selectedKey, timezone, ctrl.signal, hostId || undefined).then((data) => {
       if (ctrl.signal.aborted) return;
       setDayAvail(data);
       setSlotsLoading(false);
@@ -134,7 +166,7 @@ const ScheduleMeeting = ({ onConfirm = null }: { onConfirm?: ((date: Date, time:
       );
     });
     return () => ctrl.abort();
-  }, [mounted, selectedKey, timezone]);
+  }, [calendarReady, selectedKey, timezone, hostId]);
 
   const timeSlots = dayAvail?.date === selectedKey ? dayAvail.slots : [];
 
@@ -142,7 +174,7 @@ const ScheduleMeeting = ({ onConfirm = null }: { onConfirm?: ((date: Date, time:
     if (!selectedDate || !selectedSlot) return;
     const time24 = selectedSlot.time;
     if (onConfirm) {
-      onConfirm(selectedDate, time24, timezone, selectedSlot.startUtc);
+      onConfirm(selectedDate, time24, timezone, selectedSlot.startUtc, host || null);
       return;
     }
     navigate("/schedule-meeting", {
@@ -153,6 +185,8 @@ const ScheduleMeeting = ({ onConfirm = null }: { onConfirm?: ((date: Date, time:
         // The exact instant the API offered — carried through so the booking
         // POST reserves that slot and not a re-derived approximation of it.
         startUtc: selectedSlot.startUtc,
+        // Who the visitor is booking — null means the default host.
+        host: host || null,
         cartItems,
       },
     });
@@ -181,21 +215,13 @@ const ScheduleMeeting = ({ onConfirm = null }: { onConfirm?: ((date: Date, time:
           </div>
 
           <div className="schedule-host-portrait-wrap">
-            <img
-              src={HOST_PHOTO_URL}
-              alt="Anil Mahato"
-              className="schedule-host-portrait"
-              loading="lazy"
-              decoding="async"
-            />
+            <HostAvatar host={host} />
           </div>
 
           {/* Meeting name is the primary element here — that's what
               the prospect is booking. Host name is supporting. */}
           <h1 className="schedule-meeting-name">15-Min Discovery Call</h1>
-          <p className="schedule-host-line">
-            with <strong>Anil Mahato</strong>, Founder
-          </p>
+          <HostLine host={host} />
 
           <ul className="schedule-host-meta">
             <li>
@@ -220,7 +246,7 @@ const ScheduleMeeting = ({ onConfirm = null }: { onConfirm?: ((date: Date, time:
           {/* Single sticker-framed card holds calendar AND slots so
               the right side reads as one decision, not three. */}
           <div className="schedule-picker-card">
-            {!mounted ? (
+            {!calendarReady ? (
               /* Placeholder for the first (server) paint. Must not contain any
                  date, time, timezone or locale-derived text — that is exactly
                  what cannot be reproduced identically on the client. */
@@ -247,7 +273,7 @@ const ScheduleMeeting = ({ onConfirm = null }: { onConfirm?: ((date: Date, time:
                    gate. */
                 tileDisabled={({ date, view }) => {
                   if (view !== "month") return false;
-                  const known = openDatesByMonth[localMonthKey(date)];
+                  const known = openDatesByMonth[monthCacheKey(localMonthKey(date))];
                   return !!known && !known.has(localDateKey(date));
                 }}
               />

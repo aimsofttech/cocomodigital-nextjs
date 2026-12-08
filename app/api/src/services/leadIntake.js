@@ -24,7 +24,10 @@ const Meeting = require('../models/Meeting');
 const { sendContactEnquiryEmail, sendMeetingRequestEmails } = require('./bookingMailer');
 const { ingestSafe: crmIngest } = require('../crm/services/leadIngest');
 const { wallClockInZone } = require('../utils/timezone');
-const { validateBookingInstant, slotKeyOf } = require('../utils/bookingWindow');
+const { validateBookingInstant } = require('../utils/bookingWindow');
+const {
+  getDefaultHost, availabilityKeyFor, hostSlotKey, assignmentFor,
+} = require('./bookingHosts');
 const logger = require('../utils/logger');
 
 /**
@@ -107,6 +110,10 @@ const createContactEnquiry = async ({ name, email, phone, subject, message, sour
  * @param {string} [input.notes]
  * @param {string} [input.message]          used when notes is empty
  * @param {object} [input.raw]              extra CRM `source.raw` keys
+ * @param {object} [input.host]             the BookingHost being booked (lean
+ *   doc). Omitted → the default host, i.e. the single-host behaviour every
+ *   existing caller (the WhatsApp gateway included) relies on. The slot gate,
+ *   the taken check and the reservation key are all that host's own.
  * @returns {Promise<
  *   {status:'created', doc: import('mongoose').Document} |
  *   {status:'not_offered', message:string} |
@@ -115,19 +122,22 @@ const createContactEnquiry = async ({ name, email, phone, subject, message, sour
  */
 const createMeetingRequest = async ({
   startUtc, visitorTz, meeting_date, meeting_time, meeting_timezone,
-  name, email, phone, company, service, source_page, notes, message, raw,
+  name, email, phone, company, service, source_page, notes, message, raw, host: chosenHost,
 }) => {
+  const host = chosenHost || await getDefaultHost();
+
   /* Enforce the admin's availability server-side. The picker already hides
      disabled days and slots, but the endpoints are reachable directly, so the
      UI's rule cannot be the only one. The check runs on the UTC instant, not
      on the wall-clock fields, so a caller cannot side-step it by stating a
      timezone they aren't in. */
-  const slotCheck = await validateBookingInstant(startUtc);
+  const slotCheck = await validateBookingInstant(startUtc, { availabilityKey: availabilityKeyFor(host) });
   if (!slotCheck.ok) {
     return { status: 'not_offered', message: slotCheck.message };
   }
 
-  const slot_key = slotKeyOf(startUtc);
+  // Namespaced per host, so only THIS host's meetings can make the slot taken.
+  const slot_key = hostSlotKey(host, startUtc);
   const taken = await Meeting.findOne({ slot_key, status: { $in: ['pending', 'confirmed'] } }).lean();
   if (taken) {
     return { status: 'taken', message: 'That time slot is no longer available. Please pick another.' };
@@ -138,6 +148,8 @@ const createMeetingRequest = async ({
      the visitor's emails then show the slot in studio time, labelled as such. */
   const storedTz = visitorTz || slotCheck.config.timezone;
   const wall = visitorTz ? null : wallClockInZone(startUtc, storedTz);
+
+  const assignedTo = assignmentFor(host);
 
   let doc;
   try {
@@ -156,6 +168,9 @@ const createMeetingRequest = async ({
       service,
       source_page,
       status: 'pending',
+      hostId: host._id,
+      hostName: host.name,
+      ...(assignedTo ? { assignedTo, assignedBy: 'booking', assignedAt: new Date() } : {}),
     });
   } catch (err) {
     if (err && err.code === 11000) {
@@ -174,6 +189,9 @@ const createMeetingRequest = async ({
     meeting_start_utc: doc.meeting_start_utc,
     createdAt: doc.createdAt,
     meetingId: doc._id.toString(),
+    hostName: host.name,
+    assigneeEmail: assignedTo?.email,
+    assigneeName: assignedTo?.name,
   }).catch((err) => logger.error(`Meeting request emails failed for meeting ${doc._id}: ${err.message}`));
 
   crmIngest({
@@ -181,7 +199,13 @@ const createMeetingRequest = async ({
     name, email, phone, company, message: notes || message,
     serviceInterest: service, sourcePage: source_page,
     meetingStartUtc: doc.meeting_start_utc,
-    raw: { meeting_date, meeting_time, meeting_timezone, ...(raw || {}) },
+    raw: {
+      meeting_date, meeting_time, meeting_timezone,
+      // Only named when it is not the default host, so a default-host
+      // booking mirrors to the CRM exactly as it always has.
+      ...(host.isDefault ? {} : { host: host.name }),
+      ...(raw || {}),
+    },
   });
 
   return { status: 'created', doc };

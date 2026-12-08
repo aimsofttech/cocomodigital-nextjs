@@ -231,15 +231,47 @@ export const meetingApi = {
   getAssignees: () => api.get(`${BASE}/meetings/assignees`),
   assign: (id: string, data: { name: string; email: string }) =>
     api.put(`${BASE}/meetings/${id}/assign`, data),
-  checkAvailability: (params: { date: string; excludeId?: string }) =>
+  checkAvailability: (params: { date: string; excludeId?: string; hostId?: string }) =>
     api.get(`${BASE}/meetings/availability`, { params }),
   updateStatus: (id: string, status: string) => api.put(`${BASE}/meetings/${id}/status`, { status }),
   delete: (id: string) => api.delete(`${BASE}/meetings/${id}`),
 };
 
+/* A person visitors can book a 15-minute call with. Exactly one is the
+   default (the founder — the only host before multi-host booking); it owns
+   every meeting stored without a host and cannot be deleted. */
+export interface BookingHost {
+  _id: string;
+  name: string;
+  slug: string;
+  title: string;
+  email: string;
+  photo: string;
+  bio: string;
+  active: boolean;
+  sortOrder: number;
+  isDefault: boolean;
+  availabilityKey?: string;
+  meetingCount?: number;
+  upcomingMeetingCount?: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+export type BookingHostInput = Partial<Pick<BookingHost,
+  'name' | 'slug' | 'title' | 'email' | 'photo' | 'bio' | 'active' | 'sortOrder'>>;
+export const bookingHostApi = {
+  getAll: (params?: { active?: 'true' | 'false' }) => api.get(`${BASE}/booking-hosts`, { params }),
+  getOne: (id: string) => api.get(`${BASE}/booking-hosts/${id}`),
+  create: (data: BookingHostInput) => api.post(`${BASE}/booking-hosts`, data),
+  update: (id: string, data: BookingHostInput) => api.put(`${BASE}/booking-hosts/${id}`, data),
+  setActive: (id: string, active: boolean) => api.put(`${BASE}/booking-hosts/${id}/status`, { active }),
+  delete: (id: string) => api.delete(`${BASE}/booking-hosts/${id}`),
+};
+
 /* The bookable schedule itself — which weekdays are open and which 15-minute
-   slots each one offers. One document, replaced whole on save, and the single
-   source of truth for the public picker as well as the reschedule form. */
+   slots each one offers. One document PER HOST, replaced whole on save, and
+   the single source of truth for the public picker as well as the reschedule
+   form. Without a hostId the default host's schedule is read/written. */
 export interface AvailabilityDay {
   weekday: number; // 0 = Sunday … 6 = Saturday
   enabled: boolean;
@@ -253,16 +285,27 @@ export interface AvailabilityConfig {
   /* One-off closures, "YYYY-MM-DD" in the studio's timezone. A listed date is
      unbookable whatever its weekday rules say; removing it restores them. */
   blockedDates: string[];
+  /* Date-specific hours: on `date` (studio zone) `slots` replace that
+     weekday's slots — extra hours, shorter hours, or [] for closed. */
+  dateOverrides: AvailabilityOverride[];
   updatedAt: string | null;
   allSlots: string[];
   weekdayNames: string[];
+  host: { id: string; slug: string; name: string; title: string; isDefault: boolean } | null;
+}
+export interface AvailabilityOverride {
+  date: string; // YYYY-MM-DD
+  slots: string[];
 }
 export const meetingAvailabilityApi = {
-  get: () => api.get(`${BASE}/meeting-availability`),
+  get: (hostId?: string) =>
+    api.get(`${BASE}/meeting-availability`, { params: hostId ? { hostId } : undefined }),
   update: (data: {
     timezone?: string;
     minNoticeMinutes?: number;
     days: AvailabilityDay[];
     blockedDates?: string[];
-  }) => api.put(`${BASE}/meeting-availability`, data),
+    dateOverrides?: AvailabilityOverride[];
+  }, hostId?: string) =>
+    api.put(`${BASE}/meeting-availability`, data, { params: hostId ? { hostId } : undefined }),
 };

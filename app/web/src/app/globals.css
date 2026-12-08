@@ -61187,3 +61187,147 @@ button.section-edit-link.section-edit-link {
 .section-edit-link--bare.section-edit-link--bare {
   position: static;
 }
+
+/* ── Book-a-call: choose who to talk to (multi-host booking) ─────────────
+   Same sticker-card language as the calendar card it replaces: 2–3px ink
+   borders, brand-yellow offset shadow, tap-lift on hover. */
+@layer components {
+  .schedule-picker-card--hosts {
+    display: block;
+    height: auto;
+    min-height: 440px;
+    overflow: visible;
+  }
+
+  .schedule-host-picker-heading {
+    font-family: var(--font-display);
+    font-size: 1.15rem;
+    font-weight: var(--fw-bold);
+    letter-spacing: var(--tracking-tight);
+    color: var(--text-strong);
+    margin: 0 0 var(--space-3) 0;
+  }
+
+  .schedule-host-options {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: var(--space-2);
+  }
+
+  .schedule-host-option {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    text-align: left;
+    background: var(--bg-page);
+    border: 2px solid var(--text-strong);
+    border-radius: var(--radius-sm);
+    padding: 0.75rem 1rem;
+    cursor: pointer;
+    color: var(--text-strong);
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition:
+      transform var(--motion-tap),
+      box-shadow var(--motion-tap),
+      background var(--motion-fast);
+  }
+
+  @media (hover: hover) {
+    .schedule-host-option:hover {
+      transform: translate(-1px, -1px);
+      box-shadow: 3px 3px 0 var(--text-strong);
+      background: rgba(255, 240, 0, 0.18);
+    }
+  }
+
+  .schedule-host-option:focus-visible {
+    outline: 3px solid var(--brand, var(--color-primary));
+    outline-offset: 2px;
+  }
+
+  .schedule-host-option-avatar {
+    width: 56px;
+    height: 56px;
+    border-radius: 50%;
+    overflow: hidden;
+    flex-shrink: 0;
+    border: 2px solid var(--text-strong);
+    background: var(--bg-page-tint);
+    box-shadow: 2px 2px 0 var(--brand, var(--color-primary));
+  }
+
+  .schedule-host-option-avatar img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .schedule-host-option-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .schedule-host-option-text strong {
+    font-family: var(--font-display);
+    font-size: 1rem;
+    font-weight: var(--fw-bold);
+  }
+
+  .schedule-host-option-title {
+    font-size: 0.85rem;
+    color: var(--text-body);
+  }
+
+  .schedule-host-option-bio {
+    font-size: 0.8rem;
+    color: var(--text-muted, var(--text-body));
+    margin-top: 2px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .schedule-host-option-arrow {
+    flex-shrink: 0;
+    font-size: 0.8rem;
+    opacity: 0.6;
+  }
+
+  .schedule-host-switch {
+    margin-bottom: var(--space-2);
+  }
+
+  /* Initials avatar for a host without a photo — fills whichever round
+     frame it sits in (host card, picker row, confirmation summary). */
+  .schedule-host-initials {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-display);
+    font-weight: var(--fw-bold);
+    font-size: 1.25rem;
+    letter-spacing: var(--tracking-snug);
+    color: #000;
+    background: var(--brand, var(--color-primary));
+  }
+}
+
+@layer components {
+  /* The confirmation summary's portrait frame is a fixed 56px circle. */
+  .booking-confirmed-summary-portrait.schedule-host-initials {
+    width: 56px;
+    height: 56px;
+    flex-shrink: 0;
+    border-radius: 50%;
+  }
+}

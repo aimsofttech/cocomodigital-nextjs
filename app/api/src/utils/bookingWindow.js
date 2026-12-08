@@ -108,7 +108,38 @@ const defaultConfig = () => ({
   minNoticeMinutes: 0,
   days: defaultDays(),
   blockedDates: [],
+  dateOverrides: [],
 });
+
+/* A business-hours template (Monday–Friday, 10:00–18:45 studio time). No
+   longer used to seed new hosts — they copy the default host's weekly hours
+   (see seedForHost) — but kept for callers and tests that ask for it. */
+const BUSINESS_SLOTS = ALL_SLOTS.filter((s) => s >= '10:00' && s <= '18:45');
+const hostDefaultConfig = () => ({
+  ...defaultConfig(),
+  days: Array.from({ length: 7 }, (_, weekday) => ({
+    weekday,
+    enabled: weekday >= 1 && weekday <= 5,
+    slots: [...BUSINESS_SLOTS],
+  })),
+});
+
+/** The availability document key that belongs to the original, single host. */
+const DEFAULT_AVAILABILITY_KEY = 'default';
+
+/** Keep only well-formed date overrides: real dates, on-grid slots, one per date. */
+const cleanOverrides = (list) => {
+  const byDate = new Map();
+  for (const o of Array.isArray(list) ? list : []) {
+    const date = String(o?.date || '').trim();
+    if (!isDateStr(date) || byDate.has(date)) continue;
+    const slots = [...new Set((Array.isArray(o.slots) ? o.slots : [])
+      .map((s) => String(s).trim())
+      .filter((s) => SLOT_SET.has(s)))].sort();
+    byDate.set(date, { date, slots });
+  }
+  return [...byDate.values()].sort((a, b) => compareDateStr(a.date, b.date));
+};
 
 /**
  * Coerce a stored (or submitted) document into the exact shape the rest of the
@@ -147,6 +178,7 @@ const normalizeConfig = (raw) => {
     minNoticeMinutes: Number.isFinite(notice) && notice >= 0 ? Math.floor(notice) : 0,
     days,
     blockedDates,
+    dateOverrides: cleanOverrides(src.dateOverrides),
     updatedAt: src.updatedAt || null,
   };
 };
@@ -161,45 +193,114 @@ const normalizeConfig = (raw) => {
 const isDateBlocked = (config, businessDateStr) =>
   Array.isArray(config?.blockedDates) && config.blockedDates.includes(businessDateStr);
 
-let cachedConfig = null;
-let cachedAt = 0;
-/* Short TTL rather than a permanent cache: an admin edit invalidates it
-   explicitly (below), and the TTL bounds staleness for other API processes
-   behind a load balancer that never see that invalidation. */
+/**
+ * The date-specific slot list for a studio-zone date, or null when the date
+ * simply follows its weekday.
+ *
+ * An override REPLACES the weekday's slots for that one date — it can open
+ * extra hours (a Saturday session), trim a normal day (leave at 15:00), or
+ * offer nothing at all. A blocked date still wins over an override.
+ */
+const dateOverrideFor = (config, businessDateStr) => {
+  const list = Array.isArray(config?.dateOverrides) ? config.dateOverrides : [];
+  return list.find((o) => o.date === businessDateStr) || null;
+};
+
+/* One cache entry per availability document (one per booking host). Short
+   TTL rather than a permanent cache: an admin edit invalidates it explicitly
+   (below), and the TTL bounds staleness for other API processes behind a load
+   balancer that never see that invalidation. */
+const configCache = new Map(); // key → { config, at }
 const CONFIG_CACHE_MS = 30_000;
 
-/** Drop the cache so the next read re-loads — called after an admin save. */
-const invalidateAvailabilityCache = () => {
-  cachedConfig = null;
-  cachedAt = 0;
+/** Drop the cache so the next read re-loads — called after an admin save.
+    With a key, only that host's schedule; without one, every schedule. */
+const invalidateAvailabilityCache = (key) => {
+  if (key) configCache.delete(key);
+  else configCache.clear();
 };
 
 /**
- * The current availability configuration, creating the all-open default on
- * first use.
+ * The schedule a newly added host starts from: the default host's current
+ * weekly hours — same days (weekends included), same slots, same timezone and
+ * notice — so every host is bookable exactly like the founder until an admin
+ * changes their own hours. The founder's one-off blocked dates and
+ * date-specific hours are personal and are not copied. If the founder's
+ * schedule doesn't exist yet, the all-open default (what the founder gets).
+ */
+const seedForHost = async () => {
+  const base = await MeetingAvailability.findOne({ key: DEFAULT_AVAILABILITY_KEY }).lean();
+  const src = base ? normalizeConfig(base) : defaultConfig();
+  return {
+    timezone: src.timezone,
+    slotStepMinutes: SLOT_STEP_MINUTES,
+    minNoticeMinutes: src.minNoticeMinutes,
+    days: src.days.map((d) => ({ weekday: d.weekday, enabled: d.enabled, slots: [...d.slots] })),
+    blockedDates: [],
+    dateOverrides: [],
+  };
+};
+
+/**
+ * Is `doc` a host schedule still exactly as the old seed made it — Mon–Fri,
+ * 10:00–18:45, weekends closed — and never saved by an admin?
  *
+ * Hosts added before new schedules copied the founder's week got that seed.
+ * Such a schedule was never a choice anyone made, so it is upgraded to the
+ * founder's week (weekends included) the next time it is read. A schedule an
+ * admin has saved even once (`updatedBy` set) is never touched.
+ */
+const isUntouchedOldSeed = (doc) => {
+  if (!doc || doc.key === DEFAULT_AVAILABILITY_KEY || doc.updatedBy) return false;
+  if ((doc.blockedDates || []).length || (doc.dateOverrides || []).length) return false;
+  const seed = hostDefaultConfig();
+  const days = normalizeConfig(doc).days;
+  return days.every((d, i) => d.enabled === seed.days[i].enabled
+    && d.slots.length === seed.days[i].slots.length
+    && d.slots.every((x, j) => x === seed.days[i].slots[j]));
+};
+
+/**
+ * An availability configuration, creating its default on first use.
+ *
+ * @param {string} [key='default'] the `meeting_availability` document key.
+ *   'default' is the original host's schedule (all-open seed, as before);
+ *   any other key is an added host's own schedule (seeded from the default
+ *   host's weekly hours).
  * @returns {Promise<object>} a normalised config (never null).
  */
-const getAvailabilityConfig = async () => {
-  if (cachedConfig && Date.now() - cachedAt < CONFIG_CACHE_MS) return cachedConfig;
+const getAvailabilityConfig = async (key = DEFAULT_AVAILABILITY_KEY) => {
+  const hit = configCache.get(key);
+  if (hit && Date.now() - hit.at < CONFIG_CACHE_MS) return hit.config;
 
-  let doc = await MeetingAvailability.findOne({ key: 'default' }).lean();
+  let doc = await MeetingAvailability.findOne({ key }).lean();
+  if (isUntouchedOldSeed(doc)) {
+    /* Conditional on still being unsaved, so an admin save that lands in
+       between always wins. */
+    const seed = await seedForHost();
+    await MeetingAvailability.updateOne(
+      { _id: doc._id, updatedBy: null },
+      { $set: { days: seed.days, timezone: seed.timezone, minNoticeMinutes: seed.minNoticeMinutes } },
+    );
+    doc = await MeetingAvailability.findOne({ key }).lean();
+  }
   if (!doc) {
+    const seed = key === DEFAULT_AVAILABILITY_KEY ? defaultConfig() : await seedForHost();
     try {
-      doc = (await MeetingAvailability.create({ key: 'default', ...defaultConfig() })).toObject();
+      doc = (await MeetingAvailability.create({ key, ...seed })).toObject();
     } catch (err) {
       // Two requests raced to seed it — the loser just reads the winner's doc.
       if (err && err.code === 11000) {
-        doc = await MeetingAvailability.findOne({ key: 'default' }).lean();
+        doc = await MeetingAvailability.findOne({ key }).lean();
       } else {
         throw err;
       }
     }
   }
 
-  cachedConfig = normalizeConfig(doc);
-  cachedAt = Date.now();
-  return cachedConfig;
+  const config = normalizeConfig(doc);
+  configCache.set(key, { config, at: Date.now() });
+  return config;
 };
 
 /**
@@ -277,9 +378,39 @@ const parseConfigInput = (body, current) => {
     blockedDates = [...new Set(cleaned)].sort();
   }
 
+  /* Same rule as blockedDates: omitting the key keeps what is stored, so an
+     older client saving the weekday grid cannot wipe date-specific hours. */
+  let dateOverrides = [...(current?.dateOverrides || [])];
+  if (src.dateOverrides !== undefined) {
+    if (!Array.isArray(src.dateOverrides)) {
+      return { ok: false, message: '`dateOverrides` must be an array of { date, slots } entries.' };
+    }
+    const seenDates = new Set();
+    for (const o of src.dateOverrides) {
+      const date = String(o?.date || '').trim();
+      if (!isDateStr(date)) {
+        return { ok: false, message: `"${date}" is not a valid calendar date (expected YYYY-MM-DD).` };
+      }
+      if (seenDates.has(date)) {
+        return { ok: false, message: `Duplicate date-specific hours for ${date}.` };
+      }
+      seenDates.add(date);
+      const badSlot = (Array.isArray(o.slots) ? o.slots : []).find((s) => !SLOT_SET.has(String(s).trim()));
+      if (badSlot !== undefined) {
+        return {
+          ok: false,
+          message: `"${badSlot}" on ${date} is not a valid ${SLOT_STEP_MINUTES}-minute slot start.`,
+        };
+      }
+    }
+    dateOverrides = cleanOverrides(src.dateOverrides);
+  }
+
   return {
     ok: true,
-    value: { timezone, slotStepMinutes: SLOT_STEP_MINUTES, minNoticeMinutes, days, blockedDates },
+    value: {
+      timezone, slotStepMinutes: SLOT_STEP_MINUTES, minNoticeMinutes, days, blockedDates, dateOverrides,
+    },
   };
 };
 
@@ -296,6 +427,8 @@ const enabledSlotsOn = (config, businessDateStr) => {
   const wd = weekdayOf(businessDateStr);
   if (wd === null) return [];
   if (isDateBlocked(config, businessDateStr)) return [];
+  const override = dateOverrideFor(config, businessDateStr);
+  if (override) return override.slots;
   const day = config.days[wd];
   return day && day.enabled ? day.slots : [];
 };
@@ -466,13 +599,13 @@ const OUT_OF_HOURS_MESSAGE =
  *   `message` is safe to return to the caller verbatim.
  */
 const validateBookingInstant = async (startUtc, opts = {}) => {
-  const { now = Date.now() } = opts;
+  const { now = Date.now(), availabilityKey = DEFAULT_AVAILABILITY_KEY } = opts;
   const instant = startUtc instanceof Date ? startUtc : new Date(startUtc);
   if (!instant || Number.isNaN(instant.getTime())) {
     return { ok: false, message: 'Invalid meeting date or time.' };
   }
 
-  const config = await getAvailabilityConfig();
+  const config = await getAvailabilityConfig(availabilityKey);
   const wall = wallClockInZone(instant, config.timezone);
   if (!wall) return { ok: false, message: 'Invalid meeting date or time.' };
 
@@ -486,12 +619,20 @@ const validateBookingInstant = async (startUtc, opts = {}) => {
     return { ok: false, message: BLOCKED_DATE_MESSAGE };
   }
 
-  const day = config.days[wd];
-  if (!day || !day.enabled) {
-    return { ok: false, message: CLOSED_DAY_MESSAGE };
-  }
-  if (!day.slots.includes(wall.time)) {
-    return { ok: false, message: OUT_OF_HOURS_MESSAGE };
+  /* Date-specific hours replace the weekday's for that date — the same
+     resolution enabledSlotsOn applies when generating the picker's slots. */
+  const override = dateOverrideFor(config, wall.date);
+  if (override) {
+    if (!override.slots.length) return { ok: false, message: CLOSED_DAY_MESSAGE };
+    if (!override.slots.includes(wall.time)) return { ok: false, message: OUT_OF_HOURS_MESSAGE };
+  } else {
+    const day = config.days[wd];
+    if (!day || !day.enabled) {
+      return { ok: false, message: CLOSED_DAY_MESSAGE };
+    }
+    if (!day.slots.includes(wall.time)) {
+      return { ok: false, message: OUT_OF_HOURS_MESSAGE };
+    }
   }
   if (instant.getTime() <= now + config.minNoticeMinutes * 60_000) {
     return {
@@ -517,7 +658,7 @@ const validateBookingSlot = async (dateStr, timeStr, timeZone, opts = {}) => {
   if (!/^\d{2}:\d{2}$/.test(String(timeStr || '').trim())) {
     return { ok: false, message: 'Invalid meeting time. Expected HH:mm.' };
   }
-  const config = await getAvailabilityConfig();
+  const config = await getAvailabilityConfig(opts.availabilityKey || DEFAULT_AVAILABILITY_KEY);
   const zone = isValidTimeZone(timeZone) ? timeZone : config.timezone;
   const startUtc = zonedTimeToUtc(dateStr, String(timeStr).trim(), zone);
   if (!startUtc) return { ok: false, message: 'Invalid meeting date or time.' };
@@ -537,7 +678,9 @@ module.exports = {
   addDays,
   slotKeyOf,
 
+  DEFAULT_AVAILABILITY_KEY,
   defaultConfig,
+  hostDefaultConfig,
   normalizeConfig,
   parseConfigInput,
   getAvailabilityConfig,
@@ -545,6 +688,7 @@ module.exports = {
 
   enabledSlotsOn,
   isDateBlocked,
+  dateOverrideFor,
   slotsForViewerDate,
   openViewerDatesInRange,
 

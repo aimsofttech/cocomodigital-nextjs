@@ -1,7 +1,10 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import Calendar from 'react-calendar';
-import { meetingApi, meetingAvailabilityApi, type AvailabilityConfig } from '@/services/adminApi';
+import {
+  bookingHostApi, meetingApi, meetingAvailabilityApi,
+  type AvailabilityConfig, type BookingHost,
+} from '@/services/adminApi';
 import PageHeader from '@/components/ui/PageHeader';
 import DataTable from '@/components/ui/DataTable';
 import TableFilter, {
@@ -181,7 +184,7 @@ const CartItemCard = ({ item }: { item: any }) => {
   );
 };
 
-const FILTER_FIELDS: FilterField[] = [
+const BASE_FILTER_FIELDS: FilterField[] = [
   {
     key: 'status', label: 'Status', type: 'select', serverSide: true,
     options: [
@@ -236,10 +239,43 @@ export default function MeetingList() {
 
   const [stats, setStats] = useState<Record<string, number>>({});
 
+  /* Booking hosts — the people visitors book with. Feeds the Host filter and
+     column; a meeting without a host belongs to the default host. */
+  const [hosts, setHosts] = useState<BookingHost[]>([]);
+  useEffect(() => {
+    bookingHostApi.getAll()
+      .then(({ data: res }: any) => setHosts(res.data || []))
+      .catch(() => { /* no Host filter; the list still loads */ });
+  }, []);
+  const defaultHostName = hosts.find((h) => h.isDefault)?.name || '';
+  const hostNameOf = (row: any) => row.hostName || defaultHostName || '—';
+
+  /* ?hostId=<id> (the Booking Hosts page links here) preselects the filter. */
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get('hostId');
+    if (id) setFilterValues((prev) => ({ ...prev, hostId: id }));
+  }, []);
+
+  const filterFields: FilterField[] = useMemo(() => (hosts.length > 1
+    ? [
+      BASE_FILTER_FIELDS[0],
+      {
+        key: 'hostId', label: 'Host', type: 'select', serverSide: true,
+        options: hosts.map((h) => ({ value: h._id, label: h.isDefault ? `${h.name} (default)` : h.name })),
+      },
+      ...BASE_FILTER_FIELDS.slice(1),
+    ]
+    : BASE_FILTER_FIELDS), [hosts]);
+
   const serverFilters: Record<string, any> = {};
-  FILTER_FIELDS.filter((f) => f.serverSide && !isEmptyValue(filterValues[f.key])).forEach((f) => {
+  filterFields.filter((f) => f.serverSide && !isEmptyValue(filterValues[f.key])).forEach((f) => {
     serverFilters[f.apiParam || f.key] = filterValues[f.key];
   });
+  /* A remembered host filter for a host that no longer exists is dropped
+     rather than sent (the API would answer 404). */
+  if (serverFilters.hostId && hosts.length && !hosts.some((h) => h._id === serverFilters.hostId)) {
+    delete serverFilters.hostId;
+  }
 
   const fetchData = useCallback(() => {
     setLoading(true);
@@ -267,7 +303,7 @@ export default function MeetingList() {
   };
   const handlePageSizeChange = (s: number) => { setLimit(s); setPage(1); try { sessionStorage.setItem(sk + '_ps', String(s)); } catch { /* noop */ } };
 
-  const activeCount = FILTER_FIELDS.filter((f) => !isEmptyValue(filterValues[f.key])).length;
+  const activeCount = filterFields.filter((f) => !isEmptyValue(filterValues[f.key])).length;
 
   // Called after the user clicks "Confirm" inside the confirm modal
   const executeConfirm = async () => {
@@ -388,16 +424,17 @@ export default function MeetingList() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rescheduleDate, rescheduleTarget, daySlots]);
 
-  /* The configured schedule, used to grey out closed days in the calendar. One
-     fetch per mount — the per-date slot list below is the authoritative feed,
-     this only decides which tiles are clickable. */
+  /* The configured schedule of the meeting's own host, used to grey out closed
+     days in the calendar. Fetched per host — the per-date slot list below is
+     the authoritative feed, this only decides which tiles are clickable. */
+  const rescheduleHostId = rescheduleTarget?.hostId ? String(rescheduleTarget.hostId) : '';
   useEffect(() => {
     let cancelled = false;
-    meetingAvailabilityApi.get()
+    meetingAvailabilityApi.get(rescheduleHostId || undefined)
       .then(({ data: res }: any) => { if (!cancelled) setAvailabilityConfig(res?.data || null); })
-      .catch(() => { /* leave every tile clickable; the API is still the gate */ });
+      .catch(() => { if (!cancelled) setAvailabilityConfig(null); /* every tile clickable; the API is still the gate */ });
     return () => { cancelled = true; };
-  }, []);
+  }, [rescheduleHostId]);
 
   // Fetch the picked date's bookable slots, plus which of them another meeting
   // already holds, so the grid below shows exactly what can be chosen.
@@ -485,6 +522,7 @@ export default function MeetingList() {
       render: (row: any) => <span className="font-medium text-gray-900">{row.userName || 'N/A'}</span>,
     },
     { key: 'email', label: 'Email', sortable: true, render: (row: any) => row.email || 'N/A' },
+    { key: 'hostName', label: 'Host', render: (row: any) => hostNameOf(row) },
     { key: 'phone', label: 'Phone', render: (row: any) => row.phone || 'N/A' },
     { key: 'userLocation', label: 'Location', render: (row: any) => formatLocation(row.userLocation) || 'N/A' },
     {
@@ -528,7 +566,7 @@ export default function MeetingList() {
       </div>
 
       <TableFilter
-        fields={FILTER_FIELDS}
+        fields={filterFields}
         values={filterValues}
         onChange={handleFilterChange}
         onReset={handleFilterReset}
@@ -597,6 +635,7 @@ export default function MeetingList() {
               <div><p className="text-xs text-gray-500">Submitted (IST)</p><p>{selected.createdAt ? new Date(selected.createdAt).toLocaleString('en-IN', { timeZone: IST_TZ }) : 'N/A'}</p></div>
               {selected.confirmedAt && <div><p className="text-xs text-gray-500">Confirmed At (IST)</p><p>{new Date(selected.confirmedAt).toLocaleString('en-IN', { timeZone: IST_TZ })}</p></div>}
               {selected.rejectedAt && <div><p className="text-xs text-gray-500">Rejected At (IST)</p><p>{new Date(selected.rejectedAt).toLocaleString('en-IN', { timeZone: IST_TZ })}</p></div>}
+              <div><p className="text-xs text-gray-500">Booked With (Host)</p><p>{hostNameOf(selected)}</p></div>
               {selected.assignedTo?.name && (
                 <div>
                   <p className="text-xs text-gray-500">Assigned To</p>

@@ -168,6 +168,7 @@ const PageForm = lazy(() => import('@/pages/templates/PageForm'));
 const ContactUsList = lazy(() => import('@/pages/contact/ContactUsList'));
 const MeetingList = lazy(() => import('@/pages/meetings/MeetingList'));
 const MeetingAvailability = lazy(() => import('@/pages/meetings/MeetingAvailability'));
+const BookingHosts = lazy(() => import('@/pages/meetings/BookingHosts'));
 
 // Growth Services — the three growth landing pages and all of their sections
 const GrowthServiceList = lazy(() => import('@/pages/growthServices/ServiceList'));
@@ -515,6 +516,7 @@ export default function App() {
           <Route path="contact/contact-us" element={<ContactUsList />} />
           <Route path="contact/meetings" element={<MeetingList />} />
           <Route path="contact/meeting-availability" element={<MeetingAvailability />} />
+          <Route path="contact/booking-hosts" element={<BookingHosts />} />
 
           {/* Settings */}
           <Route path="settings/home-sections" element={<HomePageSectionList />} />
