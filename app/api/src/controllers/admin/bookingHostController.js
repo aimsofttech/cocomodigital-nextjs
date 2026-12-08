@@ -9,16 +9,44 @@ const {
 const {
   getDefaultHost, availabilityKeyFor, meetingFilterFor, toSlug, makeSoleBookable, assignmentFor,
 } = require('../../services/bookingHosts');
+const {
+  getRoster, parseRosterInput, saveRoster, removeHostFromRoster, previewRoster,
+} = require('../../services/bookingRoster');
+const { buildPlanner } = require('../../services/bookingPlanner');
+
+/* The schedule preview plus what actually happens each day: whether the
+   scheduled host has a free slot, and who takes the day if not (the founder,
+   when he has one). */
+const previewWithFallback = async (from, days) => {
+  const preview = await previewRoster(from, days);
+  if (!preview.length) return preview;
+  const planner = await buildPlanner({ fromDate: preview[0].date, toDate: preview[preview.length - 1].date });
+  const out = [];
+  for (const p of preview) {
+    const taking = await planner.hostFor(p.date);
+    const free = (await planner.slotsOf(taking.host, p.date)).upcoming.some((x) => !x.booked);
+    out.push({
+      ...p,
+      takenById: String(taking.host._id),
+      takenByName: taking.host.name,
+      fallback: taking.fallback,
+      open: free,
+    });
+  }
+  return out;
+};
 
 /**
  * Admin management of booking hosts — the people visitors can book a
  * discovery call with. Each host's schedule is edited separately, through
  * /admin/api/meeting-availability?hostId=<id>.
  *
- * Exactly one host is bookable at a time (the `active` flag, shown as
- * "Bookable"): switching a host on switches every other host off, and the
- * last bookable host can't be switched off — switch someone else on instead.
- * The website shows and books that host, and they receive its notifications.
+ * Who is bookable is decided per studio date (services/bookingRoster.js):
+ * the day-wise schedule (specific dates, months, weekdays) first, then the
+ * "everyday" host — the one with the Bookable switch (`active`) on; at most
+ * one, so switching a host on switches the others off — and, if nobody is
+ * switched on, the founder. The website books whoever is bookable on the
+ * chosen date, and that host receives the notifications.
  */
 
 const EMAIL_RE = /^\S+@\S+\.\S+$/;
@@ -72,13 +100,6 @@ const parseHostInput = (body, existing = null) => {
 };
 
 const actor = (req) => req.user?._id || req.user?.id || null;
-
-/** Refusal when `host` is the only bookable host and is being switched off. */
-const lastBookableRefusal = async (host) => {
-  const others = await BookingHost.countDocuments({ _id: { $ne: host._id }, active: true });
-  if (others > 0) return null;
-  return `${host.name} is the only bookable host, so the booking page would have no one on it. Switch another host to Bookable instead — ${host.name} is then switched off automatically.`;
-};
 
 const switchedOffNote = (names) =>
   (names.length ? ` ${names.join(', ')} ${names.length === 1 ? 'is' : 'are'} no longer bookable.` : '');
@@ -206,10 +227,6 @@ const update = async (req, res) => {
   if (value.slug !== host.slug) value.slug = await uniqueSlug(value.slug, host._id);
 
   const wasBookable = host.active;
-  if (wasBookable && !value.active) {
-    const refusal = await lastBookableRefusal(host);
-    if (refusal) return res.status(400).json({ status: 'error', message: refusal });
-  }
 
   Object.assign(host, value, { updatedBy: actor(req) });
   try {
@@ -245,10 +262,9 @@ const update = async (req, res) => {
 };
 
 // PUT /admin/api/booking-hosts/:id/status   { active: boolean }
-// The "Bookable" switch. On: this host becomes the only bookable host — every
-// other host is switched off, and the website shows and books this one. Off:
-// refused for the last bookable host (switch someone else on instead).
-// Existing meetings are untouched either way.
+// The "Everyday bookable" switch. On: this host is bookable on every day the
+// day-wise schedule doesn't cover, and every other host is switched off. Off:
+// those days fall back to the founder. Existing meetings are untouched.
 const updateStatus = async (req, res) => {
   if (!isObjectId(req.params.id)) return res.status(404).json({ status: 'error', message: 'Host not found' });
   const { active } = req.body || {};
@@ -262,18 +278,14 @@ const updateStatus = async (req, res) => {
   if (active) {
     switchedOff = await makeSoleBookable(existing._id, actor(req));
   } else {
-    if (existing.active) {
-      const refusal = await lastBookableRefusal(existing);
-      if (refusal) return res.status(400).json({ status: 'error', message: refusal });
-    }
     await BookingHost.updateOne({ _id: existing._id }, { $set: { active: false, updatedBy: actor(req) } });
   }
   const host = await BookingHost.findById(existing._id).lean();
   res.json({
     status: 'success',
     message: active
-      ? `${host.name} is now the bookable host — shown on the website and receiving its booking emails.${switchedOffNote(switchedOff)}`
-      : `${host.name} is no longer bookable`,
+      ? `${host.name} is now bookable on every day the schedule doesn't cover.${switchedOffNote(switchedOff)}`
+      : `${host.name} is no longer the everyday host — unscheduled days go to the default host`,
     data: present(host, null),
     switchedOff,
   });
@@ -294,16 +306,6 @@ const destroy = async (req, res) => {
     });
   }
 
-  if (host.active) {
-    const refusal = await lastBookableRefusal(host);
-    if (refusal) {
-      return res.status(400).json({
-        status: 'error',
-        message: `${host.name} is the only bookable host. Switch another host to Bookable first, then delete ${host.name}.`,
-      });
-    }
-  }
-
   const meetings = await Meeting.countDocuments({ hostId: host._id });
   if (meetings > 0) {
     return res.status(409).json({
@@ -313,6 +315,7 @@ const destroy = async (req, res) => {
   }
 
   await BookingHost.deleteOne({ _id: host._id });
+  await removeHostFromRoster(host._id);
   const key = availabilityKeyFor(host);
   await MeetingAvailability.deleteOne({ key });
   invalidateAvailabilityCache(key);
@@ -320,4 +323,29 @@ const destroy = async (req, res) => {
   res.json({ status: 'success', message: 'Booking host deleted' });
 };
 
-module.exports = { index, show, create, update, updateStatus, destroy, parseHostInput };
+// GET /admin/api/booking-hosts/roster
+// The day-wise bookable schedule, plus who is bookable on the next 14 days.
+const roster = async (req, res) => {
+  const [value, preview] = await Promise.all([getRoster(), previewWithFallback()]);
+  res.json({ status: 'success', data: { ...value, preview } });
+};
+
+// PUT /admin/api/booking-hosts/roster   { weekly?, months?, dates? }
+// Each list replaces the stored one; an omitted list is kept.
+const updateRoster = async (req, res) => {
+  const current = await getRoster();
+  const parsed = await parseRosterInput(req.body, current);
+  if (!parsed.ok) return res.status(400).json({ status: 'error', message: parsed.message });
+  const value = await saveRoster(parsed.value, actor(req));
+  const preview = await previewWithFallback();
+  res.json({ status: 'success', message: 'Bookable schedule saved — the website follows it immediately', data: { ...value, preview } });
+};
+
+// GET /admin/api/booking-hosts/roster/preview?from=YYYY-MM-DD&days=N
+const rosterPreview = async (req, res) => {
+  res.json({ status: 'success', data: await previewWithFallback(req.query.from, req.query.days) });
+};
+
+module.exports = {
+  index, show, create, update, updateStatus, destroy, parseHostInput, roster, updateRoster, rosterPreview,
+};

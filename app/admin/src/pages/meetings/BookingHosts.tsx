@@ -10,6 +10,7 @@ import ContentLoader from '@/components/ui/ContentLoader';
 import Modal from '@/components/ui/Modal';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import ImageUpload from '@/components/ui/ImageUpload';
+import BookableSchedule from './BookableSchedule';
 import Tooltip from '@/components/ui/Tooltip';
 import {
   CalendarDaysIcon, PencilSquareIcon, PlusIcon, StarIcon, TrashIcon, UserGroupIcon,
@@ -19,9 +20,11 @@ import toast from 'react-hot-toast';
 /**
  * The people visitors can book a 15-minute discovery call with.
  *
- * Exactly one host is Bookable at a time: switching a host on switches every
- * other host off (the API does it). The website shows and books that host, and
- * their email receives the booking notifications. Each host keeps their own
+ * Who is bookable is decided per day: the Bookable schedule below (specific
+ * dates, months, weekdays) first; days it doesn't cover go to the everyday
+ * host — the one Bookable switch that is on (switching a host on switches the
+ * others off) — or, if none is on, to the default host. The website books
+ * whoever is bookable on the chosen date, and they get the booking emails. Each host keeps their own
  * schedule (Booking Availability → pick the host) and their own meetings. The
  * default host — the founder — owns every meeting booked before multiple hosts
  * existed, so it can be edited but never deleted. A host who has been booked
@@ -55,9 +58,12 @@ export default function BookingHosts() {
   const [toDelete, setToDelete] = useState<BookingHost | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [toggling, setToggling] = useState<string | null>(null);
+  // Bumped on every reload so the bookable schedule's preview follows host changes.
+  const [reloadKey, setReloadKey] = useState(0);
 
   const load = useCallback(() => {
     setLoading(true);
+    setReloadKey((k) => k + 1);
     bookingHostApi.getAll()
       .then(({ data: res }: any) => setHosts(res.data || []))
       .catch(() => toast.error('Failed to load booking hosts'))
@@ -143,9 +149,10 @@ export default function BookingHosts() {
 
   if (loading && !hosts.length) return <ContentLoader />;
 
-  /* The host the website shows: the bookable one (lowest display order if,
-     from older data, more than one is on). */
+  /* The everyday host: the one Bookable switch that is on (lowest display
+     order if, from older data, more than one is). */
   const bookableHost = hosts.find((h) => h.active) || null;
+  const defaultHostName = hosts.find((h) => h.isDefault)?.name || 'the default host';
 
   return (
     <div>
@@ -162,18 +169,17 @@ export default function BookingHosts() {
       <div className="card p-4 mb-5 flex items-start gap-3 text-sm text-gray-600">
         <UserGroupIcon className="w-5 h-5 text-gray-400 flex-shrink-0 mt-0.5" />
         <p>
-          Only one host is bookable at a time.{' '}
+          Who takes calls is set <strong className="text-gray-900">day by day</strong> in the Bookable schedule
+          below — by specific date, by month or by weekday. Any day it doesn&apos;t cover goes to the
+          everyday host:{' '}
           {bookableHost ? (
-            <>
-              The website currently shows and books <strong className="text-gray-900">{bookableHost.name}</strong>,
-              and their email gets every booking notification (new request, confirmed, rescheduled,
-              cancelled, reminder) and the calendar invite.
-            </>
+            <strong className="text-gray-900">{bookableHost.name}</strong>
           ) : (
-            <>No host is switched on, so the website shows the host with the lowest display order.</>
-          )}{' '}
-          Switching another host to Bookable switches the current one off automatically. Each host keeps their
-          own availability and their own meetings.
+            <><strong className="text-gray-900">{defaultHostName}</strong> (nobody is switched on, so the default host)</>
+          )}
+          . Only one host can be the everyday host; switching another on switches the current one off.
+          Whoever is bookable on a date gets that day&apos;s booking emails (new request, confirmed,
+          rescheduled, cancelled, reminder) and the calendar invite.
         </p>
       </div>
 
@@ -186,7 +192,7 @@ export default function BookingHosts() {
               <th className="px-4 py-3 text-center">Upcoming</th>
               <th className="px-4 py-3 text-center">All meetings</th>
               <th className="px-4 py-3 text-center">Order</th>
-              <th className="px-4 py-3">Bookable</th>
+              <th className="px-4 py-3">Everyday bookable</th>
               <th className="px-4 py-3 text-right">Actions</th>
             </tr>
           </thead>
@@ -227,8 +233,8 @@ export default function BookingHosts() {
                 <td className="px-4 py-3 text-center text-gray-600">{host.sortOrder}</td>
                 <td className="px-4 py-3">
                   <Tooltip content={host.active
-                    ? 'Shown and booked on the website. To change it, switch another host on.'
-                    : `Make ${host.name} the bookable host (switches the current one off)`}>
+                    ? `Bookable on every day the schedule doesn't cover. Switch off to give those days to ${defaultHostName}.`
+                    : `Make ${host.name} the everyday host (switches the current one off)`}>
                     <button
                       type="button"
                       role="switch"
@@ -294,6 +300,8 @@ export default function BookingHosts() {
         </table>
       </div>
 
+      <BookableSchedule hosts={hosts} reloadKey={reloadKey} />
+
       <Modal
         isOpen={formOpen}
         onClose={() => !saving && setFormOpen(false)}
@@ -318,8 +326,8 @@ export default function BookingHosts() {
                 onChange={(e) => set('email', e.target.value)} />
               <p className="text-xs text-gray-400 mt-1">
                 {editing?.isDefault
-                  ? 'Gets the booking emails and calendar invites while this host is bookable (the owner address, OWNER_EMAIL, always gets them too).'
-                  : 'Gets the booking emails and calendar invites while this host is bookable (the owner is copied).'}
+                  ? 'Gets the booking emails and calendar invites for calls on the days this host is bookable (the owner address, OWNER_EMAIL, always gets them too).'
+                  : 'Gets the booking emails and calendar invites for calls on the days this host is bookable (the owner is copied).'}
               </p>
             </div>
             <div>
@@ -349,7 +357,7 @@ export default function BookingHosts() {
           <div className="flex flex-wrap items-center gap-6">
             <label className="inline-flex items-center gap-2 text-sm text-gray-700">
               <input type="checkbox" checked={form.active} onChange={(e) => set('active', e.target.checked)} />
-              Bookable on the website
+              Everyday bookable host
               {form.active && !(editing?.active) && bookableHost && bookableHost._id !== editing?._id && (
                 <span className="text-xs text-amber-600">(switches {bookableHost.name} off)</span>
               )}

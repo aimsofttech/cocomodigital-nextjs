@@ -81,11 +81,13 @@ export async function GET(
     }
   }
 
-  // The person the booking page shows and books (name, title, photo) —
-  // proxied to the Express API, which picks them by display order.
+  // The person bookable on a date (name, title, photo) — proxied to the
+  // Express API, which decides from the admin's day-wise schedule.
   if (seg[0] === "meeting-host") {
     try {
-      const res = await fetch(`${API_BASE}/contact/host`, { cache: "no-store" });
+      const date = new URL(req.url).searchParams.get("date");
+      const qs = date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? `?date=${date}` : "";
+      const res = await fetch(`${API_BASE}/contact/host${qs}`, { cache: "no-store" });
       const data = await res.json().catch(() => ({}));
       return NextResponse.json(data, { status: res.status });
     } catch {

@@ -21,10 +21,11 @@ import { HostAvatar, HostLine } from "./hostDisplay";
    configuration, fetched from the API — nothing about the window is decided
    here. See src/lib/bookingWindow.ts for the client.
 
-   The host shown on the card (name, title, photo) is fetched too: the API
-   picks the host with the lowest display order in Admin → Booking Hosts, and
-   every availability request and the booking itself name that host. If it
-   can't be loaded, no host is sent and the API answers for the default host. */
+   The host shown on the card (name, title, photo) comes from the API too, and
+   can differ per date: the admin schedules who is bookable day by day (Admin
+   → Booking Hosts). The card shows today's host until a date's slots load,
+   then that date's host; the booking names the host shown, and the API checks
+   they are still bookable at that time. */
 
 function formatSlot(slot, hour12) {
   return slot.toLocaleTimeString([], {
@@ -56,9 +57,9 @@ const ScheduleMeeting = ({
      sees the month's open dates moves the selection to the next open one. */
   const [selectedDate, setSelectedDate] = useState(() => new Date());
   const [selectedSlot, setSelectedSlot] = useState(null); // an API slot object
-  /* undefined while loading, null if it couldn't be read (no host is sent,
-     so the API answers for the default host), otherwise the host. */
-  const [host, setHost] = useState<BookingHost | null | undefined>(initialHost || undefined);
+  /* Today's host, shown until the selected date's own host has loaded.
+     undefined while loading, null if it couldn't be read. */
+  const [todayHost, setTodayHost] = useState<BookingHost | null | undefined>(initialHost || undefined);
   const [timezone, setTimezone] = useState("");
   /* Day availability straight from the API — slot list and booked flags. */
   const [dayAvail, setDayAvail] = useState(null);
@@ -95,39 +96,38 @@ const ScheduleMeeting = ({
     setMounted(true);
   }, []);
 
-  /* Load the host — the card and the calendar both belong to them. */
+  /* Load today's host for the card's first paint. */
   useEffect(() => {
     if (!mounted) return;
     const ctrl = new AbortController();
     fetchBookingHost(ctrl.signal).then((h) => {
-      if (!ctrl.signal.aborted) setHost(h);
+      if (!ctrl.signal.aborted) setTodayHost(h);
     });
     return () => ctrl.abort();
   }, [mounted]);
 
-  const hostId = host?.id || "";
-  /* The calendar may load once we know whose calendar it is. */
-  const calendarReady = mounted && host !== undefined;
+  /* The calendar and slots don't depend on the host — the API decides who is
+     bookable on each date — so they load as soon as the page has mounted. */
+  const calendarReady = mounted;
 
   const selectedKey = useMemo(() => localDateKey(selectedDate), [selectedDate]);
-  const monthCacheKey = (month) => `${hostId || "default"}:${month}`;
+  const monthCacheKey = (month) => month;
   const openDates = openDatesByMonth[monthCacheKey(activeMonth)];
 
-  /* Which dates in the month the calendar may offer. Fetched per host and
-     month and cached, so paging back to a month already seen costs nothing. */
+  /* Which dates in the month the calendar may offer. Fetched per month and
+     cached, so paging back to a month already seen costs nothing. */
   useEffect(() => {
     const key = monthCacheKey(activeMonth);
     if (!calendarReady || openDatesByMonth[key] !== undefined) return;
     const ctrl = new AbortController();
-    fetchOpenDates(activeMonth, timezone, ctrl.signal, hostId || undefined).then((set) => {
+    fetchOpenDates(activeMonth, timezone, ctrl.signal).then((set) => {
       if (ctrl.signal.aborted) return;
       // null (feed unreachable) is stored as null, which tileDisabled reads as
       // "unknown" and leaves every date clickable.
       setOpenDatesByMonth((prev) => ({ ...prev, [key]: set }));
     });
     return () => ctrl.abort();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [calendarReady, activeMonth, timezone, openDatesByMonth, hostId]);
+  }, [calendarReady, activeMonth, timezone, openDatesByMonth]);
 
 
   /* Land the visitor on a day they can actually book. Runs once, after the
@@ -156,7 +156,7 @@ const ScheduleMeeting = ({
     if (!calendarReady) return;
     const ctrl = new AbortController();
     setSlotsLoading(true);
-    fetchDayAvailability(selectedKey, timezone, ctrl.signal, hostId || undefined).then((data) => {
+    fetchDayAvailability(selectedKey, timezone, ctrl.signal).then((data) => {
       if (ctrl.signal.aborted) return;
       setDayAvail(data);
       setSlotsLoading(false);
@@ -166,9 +166,12 @@ const ScheduleMeeting = ({
       );
     });
     return () => ctrl.abort();
-  }, [calendarReady, selectedKey, timezone, hostId]);
+  }, [calendarReady, selectedKey, timezone]);
 
   const timeSlots = dayAvail?.date === selectedKey ? dayAvail.slots : [];
+  /* Who the card shows: the selected date's host once its slots have loaded,
+     today's host before that. */
+  const host = (dayAvail?.date === selectedKey && dayAvail.host) || todayHost;
 
   const handleConfirm = () => {
     if (!selectedDate || !selectedSlot) return;

@@ -28,16 +28,18 @@ export interface BookingHost {
 }
 
 /**
- * The person the booking page shows and books — chosen by the API (the host
- * with the lowest display order in the admin). Name, title and photo all come
- * from here; nothing about the host is written into the page.
+ * The person bookable on a date (default: today) — chosen by the API from the
+ * admin's day-wise schedule. Name, title and photo all come from here; nothing
+ * about the host is written into the page. Once a date's slots load, the
+ * day's own `host` (see fetchDayAvailability) takes over.
  *
  * Returns null when it can't be read; the booking then sends no host and the
- * API books the default host, exactly as before hosts existed.
+ * API books whoever is bookable at that time.
  */
-export async function fetchBookingHost(signal?: AbortSignal): Promise<BookingHost | null> {
+export async function fetchBookingHost(signal?: AbortSignal, date?: string): Promise<BookingHost | null> {
   try {
-    const res = await fetch(HOST_ENDPOINT, { headers: { Accept: "application/json" }, signal });
+    const url = date ? `${HOST_ENDPOINT}?date=${encodeURIComponent(date)}` : HOST_ENDPOINT;
+    const res = await fetch(url, { headers: { Accept: "application/json" }, signal });
     if (!res.ok) throw new Error(String(res.status));
     const data = await res.json();
     return data?.data?.id && data.data.name ? (data.data as BookingHost) : null;
@@ -73,6 +75,9 @@ export interface DayAvailability {
   /** The admin has nothing configured for this date — not "today's slots ran out". */
   closed: boolean;
   slots: AvailabilitySlot[];
+  /** Who is bookable on this date (the admin's day-wise schedule); null if
+      the feed didn't say. */
+  host: BookingHost | null;
 }
 
 /** Shown when the selected day has no configured availability. */
@@ -131,9 +136,10 @@ export async function fetchDayAvailability(
       timezone: data?.timezone || timeZone,
       closed: Boolean(data?.closed),
       slots: Array.isArray(data?.slots) ? (data.slots as AvailabilitySlot[]) : [],
+      host: data?.host?.id && data.host.name ? (data.host as BookingHost) : null,
     };
   } catch {
-    return { date, timezone: timeZone, closed: true, slots: [] };
+    return { date, timezone: timeZone, closed: true, slots: [], host: null };
   }
 }
 

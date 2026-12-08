@@ -564,7 +564,6 @@ export default function MeetingAvailability() {
   const openCount = days.filter((d) => d.enabled && d.slots.length).length;
 
   const today = todayIn(config.timezone);
-  const upcomingBlocked = blockedDates.filter((d) => d >= today);
   const pastBlocked = blockedDates.filter((d) => d < today);
 
   const blockDate = (date: string) => {
@@ -580,8 +579,45 @@ export default function MeetingAvailability() {
     setDateToBlock('');
   };
 
-  const unblockDate = (date: string) =>
-    setBlockedDates((prev) => prev.filter((d) => d !== date));
+  /* Removing a blocked date or a date's own hours is saved straight away —
+     the ✕ is the whole action, with no separate "Save changes" to forget.
+     Only that list is changed in what is stored: the rest of the stored
+     schedule is sent back as it was saved, so other unsaved edits on the page
+     stay unsaved (and still editable) rather than being saved by surprise. */
+  const persistRemoval = async (
+    change: { blockedDates?: string[]; dateOverrides?: AvailabilityOverride[] },
+    done: string,
+  ) => {
+    try {
+      await meetingAvailabilityApi.update({
+        days: savedDays,
+        minNoticeMinutes: savedMinNotice,
+        timezone: savedTimezone,
+        blockedDates: change.blockedDates ?? savedBlockedDates,
+        dateOverrides: change.dateOverrides ?? savedOverrides,
+      }, config?.host?.id || hostParam || undefined);
+      if (change.blockedDates) setSavedBlockedDates([...change.blockedDates].sort());
+      if (change.dateOverrides) setSavedOverrides(cloneOverrides(change.dateOverrides));
+      toast.success(done);
+      return true;
+    } catch (e: any) {
+      toast.error(e?.response?.data?.message || 'Could not remove it — please try again');
+      return false;
+    }
+  };
+
+  const unblockDates = async (dates: string[]) => {
+    const prevLocal = blockedDates;
+    setBlockedDates((prev) => prev.filter((d) => !dates.includes(d)));
+    const stored = savedBlockedDates.filter((d) => !dates.includes(d));
+    if (stored.length === savedBlockedDates.length) return; // never saved — nothing to remove
+    const ok = await persistRemoval(
+      { blockedDates: stored },
+      dates.length === 1 ? `${fmtDate(dates[0])} is unblocked` : `${dates.length} past dates cleared`,
+    );
+    if (!ok) setBlockedDates(prevLocal);
+  };
+  const unblockDate = (date: string) => unblockDates([date]);
 
   /* A new date-specific entry starts from that weekday's current hours, so
      the admin only edits the difference. */
@@ -598,8 +634,20 @@ export default function MeetingAvailability() {
   };
   const updateOverride = (next: AvailabilityOverride) =>
     setOverrides((prev) => prev.map((o) => (o.date === next.date ? next : o)));
-  const removeOverride = (date: string) =>
-    setOverrides((prev) => prev.filter((o) => o.date !== date));
+  const removeOverrides = async (dates: string[]) => {
+    const prevLocal = overrides;
+    setOverrides((prev) => prev.filter((o) => !dates.includes(o.date)));
+    const stored = savedOverrides.filter((o) => !dates.includes(o.date));
+    if (stored.length === savedOverrides.length) return; // never saved — nothing to remove
+    const ok = await persistRemoval(
+      { dateOverrides: stored },
+      dates.length === 1
+        ? `${fmtDate(dates[0])} follows the weekly schedule again`
+        : `${dates.length} past dates cleared`,
+    );
+    if (!ok) setOverrides(prevLocal);
+  };
+  const removeOverride = (date: string) => removeOverrides([date]);
   const pastOverrides = overrides.filter((o) => o.date < today);
 
   const businessSlots = allSlots.filter((s) => s >= BUSINESS_FROM && s <= BUSINESS_TO);
@@ -801,7 +849,7 @@ export default function MeetingAvailability() {
           {!!pastBlocked.length && (
             <button
               type="button"
-              onClick={() => setBlockedDates(upcomingBlocked)}
+              onClick={() => unblockDates(pastBlocked)}
               className="text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200"
             >
               Clear {pastBlocked.length} past date{pastBlocked.length === 1 ? '' : 's'}
@@ -882,7 +930,7 @@ export default function MeetingAvailability() {
           {!!pastOverrides.length && (
             <button
               type="button"
-              onClick={() => setOverrides((prev) => prev.filter((o) => o.date >= today))}
+              onClick={() => removeOverrides(pastOverrides.map((o) => o.date))}
               className="text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200"
             >
               Clear {pastOverrides.length} past date{pastOverrides.length === 1 ? '' : 's'}

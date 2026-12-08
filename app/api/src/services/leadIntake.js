@@ -111,9 +111,10 @@ const createContactEnquiry = async ({ name, email, phone, subject, message, sour
  * @param {string} [input.message]          used when notes is empty
  * @param {object} [input.raw]              extra CRM `source.raw` keys
  * @param {object} [input.host]             the BookingHost being booked (lean
- *   doc). Omitted → the default host, i.e. the single-host behaviour every
- *   existing caller (the WhatsApp gateway included) relies on. The slot gate,
- *   the taken check and the reservation key are all that host's own.
+ *   doc). Omitted (the WhatsApp gateway) → whoever takes calls at that instant:
+ *   the host the admin scheduled for the day, or the founder when that host
+ *   has nothing free (services/bookingPlanner.js). The slot gate, the taken check and the
+ *   reservation key are all that host's own.
  * @returns {Promise<
  *   {status:'created', doc: import('mongoose').Document} |
  *   {status:'not_offered', message:string} |
@@ -124,7 +125,11 @@ const createMeetingRequest = async ({
   startUtc, visitorTz, meeting_date, meeting_time, meeting_timezone,
   name, email, phone, company, service, source_page, notes, message, raw, host: chosenHost,
 }) => {
-  const host = chosenHost || await getDefaultHost();
+  const instant = new Date(startUtc);
+  const host = chosenHost || (Number.isNaN(instant.getTime())
+    ? await getDefaultHost()
+    // Required lazily: bookingPlanner → bookingHosts → (this module's deps).
+    : await require('./bookingPlanner').hostTakingAt(instant));
 
   /* Enforce the admin's availability server-side. The picker already hides
      disabled days and slots, but the endpoints are reachable directly, so the

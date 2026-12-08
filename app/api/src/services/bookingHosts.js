@@ -79,30 +79,24 @@ const getDefaultHost = async () => {
   }
 };
 
-const DISPLAY_ORDER = { sortOrder: 1, createdAt: 1, _id: 1 };
-
 /**
- * The host the public booking page shows and books: the bookable one.
- *
- * "Bookable" is the host's `active` flag, and the admin keeps exactly one host
- * bookable — switching a host on switches every other host off
- * (makeSoleBookable). Should more than one be on anyway (data from before
- * that rule), the lowest display order wins; should none be, the host with the
- * lowest display order is used, so the page always has someone on it. Reading
- * it never changes any host's status. Never null.
+ * The host bookable on a studio date (default: today) — what the public
+ * booking page shows. Decided by the admin's day-wise schedule, then the
+ * everyday host (the one with the Bookable switch on), then the founder; see
+ * services/bookingRoster.js. Never null; never changes any host's status.
+ * @param {string} [dateStr] "YYYY-MM-DD" studio date
  * @returns {Promise<object>} a lean BookingHost document
  */
-const getFeaturedHost = async () => {
-  const fallback = await getDefaultHost();
-  const bookable = await BookingHost.findOne({ active: true }).sort(DISPLAY_ORDER).lean();
-  if (bookable) return bookable;
-  const first = await BookingHost.findOne({}).sort(DISPLAY_ORDER).lean();
-  return first || fallback;
+const getFeaturedHost = async (dateStr) => {
+  // Required lazily: bookingRoster depends on this module.
+  const roster = require('./bookingRoster');
+  return roster.bookableHostOn(dateStr || roster.studioToday());
 };
 
 /**
- * Make `hostId` the only bookable host: switch it on and every other host
- * off. Meetings already booked with the others are untouched.
+ * Make `hostId` the only everyday-bookable host: switch it on and every
+ * other host off. Meetings already booked with the others are untouched, and
+ * the day-wise schedule still overrides it on the days it covers.
  * @returns {Promise<string[]>} names of the hosts that were switched off
  */
 const makeSoleBookable = async (hostId, updatedBy = null) => {

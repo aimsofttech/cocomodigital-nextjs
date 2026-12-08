@@ -3,15 +3,12 @@ const Meeting = require('../../models/Meeting');
 const { sendBookingEmails } = require('../../services/bookingMailer');
 const { createContactEnquiry, createMeetingRequest } = require('../../services/leadIntake');
 const { zonedTimeToUtc, isValidTimeZone } = require('../../utils/timezone');
+const { addDays } = require('../../utils/bookingWindow');
 const {
-  getAvailabilityConfig,
-  slotsForViewerDate,
-  openViewerDatesInRange,
-  addDays,
-} = require('../../utils/bookingWindow');
-const {
-  resolveHost, availabilityKeyFor, hostSlotKey, listActiveHosts, publicHost, getFeaturedHost,
+  resolveHost, listActiveHosts, publicHost,
 } = require('../../services/bookingHosts');
+const { studioToday, ROSTER_TIMEZONE } = require('../../services/bookingRoster');
+const { buildPlanner, hostTakingAt } = require('../../services/bookingPlanner');
 const { ingestSafe: crmIngest } = require('../../crm/services/leadIngest');
 const { lookupLocation, publicIpOrNull } = require('../../services/geoLocation');
 const logger = require('../../utils/logger');
@@ -64,22 +61,6 @@ const slotKeyOf = (iso) => {
 };
 
 /**
- * Of the given slots, the plain slot keys `host` already holds (pending or
- * confirmed). Looked up under the host's own reservation key, so another
- * host's meeting at the same instant never marks the slot as booked.
- */
-const bookedKeysAmong = async (host, slotKeys) => {
-  if (!slotKeys.length) return new Set();
-  const hostKeys = slotKeys.map((k) => hostSlotKey(host, `${k}:00.000Z`));
-  const docs = await Meeting.find({
-    slot_key: { $in: hostKeys },
-    status: { $in: ['pending', 'confirmed'] },
-  }).select('slot_key -_id').lean();
-  const taken = new Set(docs.map((d) => d.slot_key));
-  return new Set(slotKeys.filter((k, i) => taken.has(hostKeys[i])));
-};
-
-/**
  * GET /api/contact/hosts
  *
  * The people a visitor can book a call with — active hosts only, in the
@@ -92,88 +73,97 @@ const hosts = async (req, res) => {
 };
 
 /**
- * GET /api/contact/host
+ * GET /api/contact/host[?date=YYYY-MM-DD]
  *
- * The one person the public booking page shows and books: the host with the
- * lowest display order, whether or not it is switched to active (see
- * getFeaturedHost). Public fields only; never changes any host's status.
+ * The person taking calls on a studio date (default: today): the host the
+ * admin scheduled, or the founder when the scheduled host has nothing free
+ * that day — see services/bookingPlanner.js. What the booking page's host
+ * card shows before a date's slots have loaded. Public fields only.
  */
 const host = async (req, res) => {
-  const featured = await getFeaturedHost();
-  res.json({ status: 'success', data: publicHost(featured) });
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date || '')) ? req.query.date : studioToday();
+  const planner = await buildPlanner({ fromDate: date });
+  res.json({ status: 'success', date, data: publicHost((await planner.hostFor(date)).host) });
 };
 
 /**
  * GET /api/contact/availability
  *
- * Three modes, all reading the admin-configured schedule — the picker holds no
- * rule of its own:
+ * Three modes, all reading the admin-configured schedules — the picker holds
+ * no rule of its own:
  *
  *   ?date=YYYY-MM-DD[&tz=Area/City]  the day's bookable slots, each flagged
- *                                    booked/free, in the caller's timezone.
+ *                                    booked/free, in the caller's timezone,
+ *                                    plus the host bookable that day.
  *   ?month=YYYY-MM[&tz=Area/City]    which dates that month have any slot left,
  *                                    so the calendar can disable the rest.
  *   ?from=<iso>&to=<iso>             legacy: just the taken slot keys in a range.
  *
- * `tz` defaults to the host's own zone when missing or unrecognised.
- * `host` (an id or slug) picks whose schedule and bookings are read; without
- * it the default host is used, which is the single-host behaviour.
+ * Date and month modes use, for each date, the host taking calls that day —
+ * the scheduled host, or the founder when the scheduled host has nothing
+ * free (services/bookingPlanner.js) — and that host's own hours and
+ * bookings. A date is open while its host has a free slot. A `host`
+ * parameter is ignored there — visitors don't choose. The legacy range mode
+ * still reads `host` (default: the founder).
  */
 const availability = async (req, res) => {
   const { from, to, date, month, tz } = req.query;
+
+  if (month || date) {
+    // ── Month mode: which dates have a free slot ────────────────────────────
+    if (month) {
+      const m = /^(\d{4})-(\d{2})$/.exec(String(month).trim());
+      const mon = m ? Number(m[2]) : NaN;
+      if (!m || mon < 1 || mon > 12) {
+        return res.status(400).json({ status: 'error', message: 'Invalid month. Expected YYYY-MM.' });
+      }
+      const first = `${m[1]}-${m[2]}-01`;
+      const days = [];
+      for (let d = first; d.slice(0, 7) === `${m[1]}-${m[2]}`; d = addDays(d, 1)) days.push(d);
+      const zone = isValidTimeZone(tz) ? tz : ROSTER_TIMEZONE;
+      const planner = await buildPlanner({ fromDate: first, toDate: days[days.length - 1] });
+      const openDates = [];
+      for (const d of days) {
+        const day = await planner.viewerDay(d, zone);
+        if (day.slots.some((x) => !x.booked)) openDates.push(d);
+      }
+      return res.json({
+        status: 'success',
+        month: `${m[1]}-${m[2]}`,
+        timezone: zone,
+        businessTimezone: ROSTER_TIMEZONE,
+        openDates,
+      });
+    }
+
+    // ── Day mode: the slot list the picker renders ──────────────────────────
+    const zone = isValidTimeZone(tz) ? tz : ROSTER_TIMEZONE;
+    const planner = await buildPlanner({ fromDate: date });
+    const day = await planner.viewerDay(date, zone);
+    return res.json({
+      status: 'success',
+      date,
+      timezone: zone,
+      businessTimezone: day.config.timezone,
+      host: publicHost(day.host),
+      /* "Nothing is configured for this date" — distinct from a day whose
+         slots have merely all passed, which the picker words differently. */
+      closed: day.configured === 0,
+      slots: day.slots.map((x) => ({
+        time: x.time,
+        startUtc: x.startUtc,
+        slotKey: x.slotKey,
+        booked: x.booked,
+      })),
+      booked: day.slots.filter((x) => x.booked).map((x) => x.slotKey),
+    });
+  }
+
   const resolved = await resolveHost(req.query.host);
   if (!resolved.ok) {
     return res.status(resolved.status).json({ status: 'error', message: resolved.message });
   }
   const { host } = resolved;
-  const config = await getAvailabilityConfig(availabilityKeyFor(host));
-  const viewerTz = isValidTimeZone(tz) ? tz : config.timezone;
-
-  // ── Month mode: which dates are open at all ───────────────────────────────
-  if (month) {
-    const m = /^(\d{4})-(\d{2})$/.exec(String(month).trim());
-    const year = m ? Number(m[1]) : NaN;
-    const mon = m ? Number(m[2]) : NaN;
-    if (!m || mon < 1 || mon > 12) {
-      return res.status(400).json({ status: 'error', message: 'Invalid month. Expected YYYY-MM.' });
-    }
-    const firstOfMonth = `${m[1]}-${m[2]}-01`;
-    const nextMonthFirst = mon === 12
-      ? `${year + 1}-01-01`
-      : `${m[1]}-${String(mon + 1).padStart(2, '0')}-01`;
-    const openDates = openViewerDatesInRange(config, firstOfMonth, addDays(nextMonthFirst, -1), viewerTz);
-    return res.json({
-      status: 'success',
-      month: `${m[1]}-${m[2]}`,
-      timezone: viewerTz,
-      businessTimezone: config.timezone,
-      host: publicHost(host),
-      openDates,
-    });
-  }
-
-  // ── Day mode: the slot list the picker renders ────────────────────────────
-  if (date) {
-    const { configured, slots } = slotsForViewerDate(config, date, viewerTz);
-    const booked = await bookedKeysAmong(host, slots.map((s) => s.slotKey));
-    return res.json({
-      status: 'success',
-      date,
-      timezone: viewerTz,
-      businessTimezone: config.timezone,
-      host: publicHost(host),
-      /* "Nothing is configured for this date" — distinct from a day whose
-         slots have merely all passed, which the picker words differently. */
-      closed: configured === 0,
-      slots: slots.map((s) => ({
-        time: s.time,
-        startUtc: s.startUtc,
-        slotKey: s.slotKey,
-        booked: booked.has(s.slotKey),
-      })),
-      booked: [...booked],
-    });
-  }
 
   // ── Legacy range mode — response shape deliberately unchanged ─────────────
   /* Scoped to the requested host (the default host when none is named) and
@@ -212,8 +202,10 @@ const freeConsultation = async (req, res) => {
   const consultationCategoryId = req.body.consultationCategoryId ?? req.body.consultation_category_id;
   if (!name || !email) return res.status(400).json({ status: 'error', message: 'Name and email are required' });
 
-  /* The person the visitor chose. Absent (older bundles, direct callers) →
-     the default host, exactly the single-host behaviour. */
+  /* The host the page showed for the chosen date. Optional: the booking always
+     goes to whoever takes calls at that instant (services/bookingPlanner.js); a
+     named host that no longer is — the admin changed the schedule while the
+     visitor was booking — is refused rather than silently swapped. */
   const hostRef = req.body.host_id ?? req.body.hostId ?? req.body.host;
 
   /* Only a zone this runtime recognises is used. The browser can send '' (or
@@ -245,15 +237,24 @@ const freeConsultation = async (req, res) => {
        wall-clock fields: a direct caller can omit meeting_date/meeting_time,
        or state a timezone they aren't in, and the instant they actually asked
        for is still the one measured against the studio's schedule. */
-    const resolved = await resolveHost(hostRef);
-    if (!resolved.ok) {
-      return res.status(resolved.status === 404 ? 400 : resolved.status)
-        .json({ status: 'error', message: resolved.message });
+    // The scheduled host, or the founder if the scheduled host has nothing free that day.
+    const bookable = await hostTakingAt(resolvedStartUtc);
+    if (hostRef !== undefined && hostRef !== null && String(hostRef).trim()) {
+      const named = await resolveHost(hostRef, { requireActive: false });
+      if (!named.ok) {
+        return res.status(400).json({ status: 'error', message: named.message });
+      }
+      if (String(named.host._id) !== String(bookable._id)) {
+        return res.status(400).json({
+          status: 'error',
+          message: `${named.host.name} is not taking calls at that time any more. Please reload the page and pick a time again.`,
+        });
+      }
     }
     const result = await createMeetingRequest({
       startUtc: resolvedStartUtc, visitorTz, meeting_date, meeting_time, meeting_timezone,
       name, email, phone, company, service, source_page, notes, message,
-      host: resolved.host,
+      host: bookable,
     });
     if (result.status === 'not_offered') {
       return res.status(400).json({ status: 'error', message: result.message });

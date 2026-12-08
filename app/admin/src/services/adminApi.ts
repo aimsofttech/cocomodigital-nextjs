@@ -266,7 +266,36 @@ export const bookingHostApi = {
   update: (id: string, data: BookingHostInput) => api.put(`${BASE}/booking-hosts/${id}`, data),
   setActive: (id: string, active: boolean) => api.put(`${BASE}/booking-hosts/${id}/status`, { active }),
   delete: (id: string) => api.delete(`${BASE}/booking-hosts/${id}`),
+  getRoster: () => api.get(`${BASE}/booking-hosts/roster`),
+  saveRoster: (data: BookingRosterInput) => api.put(`${BASE}/booking-hosts/roster`, data),
 };
+
+/* Who is bookable day by day. For a studio (IST) date the first matching rule
+   wins: a specific date, then a whole month, then a weekday; days with no
+   rule go to the everyday host (Bookable switch), else the default host. */
+export interface BookingRosterInput {
+  weekly?: { weekday: number; hostId: string }[];
+  months?: { month: string; hostId: string }[];
+  dates?: { date: string; hostId: string }[];
+}
+export interface BookingRosterPreviewDay {
+  date: string;
+  weekday: number;
+  hostId: string;
+  hostName: string;
+  source: 'date' | 'month' | 'weekday' | 'everyday' | 'default';
+  /** Who actually takes the day: the scheduled host, or the default host
+      when the scheduled one has no free time (and he has). */
+  takenById: string;
+  takenByName: string;
+  fallback: boolean;
+  /** Whether anyone has a free 15-minute slot left that day. */
+  open: boolean;
+}
+export interface BookingRoster extends Required<BookingRosterInput> {
+  updatedAt?: string;
+  preview: BookingRosterPreviewDay[];
+}
 
 /* The bookable schedule itself — which weekdays are open and which 15-minute
    slots each one offers. One document PER HOST, replaced whole on save, and
