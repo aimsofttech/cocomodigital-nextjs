@@ -1,31 +1,33 @@
 'use strict';
 
 /**
- * Who can take a call: per studio date, and per 15-minute slot.
+ * Who takes a call: per 15-minute slot, and per studio date.
  *
- * The date's eligible hosts (the "pool"):
- *   • the host the admin's day-wise schedule names for the date
- *     (services/bookingRoster.js: specific date → month → weekday →
- *     everyday host → founder),
- *   • the everyday host (the one with the Bookable switch on), and
- *   • the founder (the default host),
- *   each once, in the admin's DISPLAY ORDER (sortOrder, then creation).
+ * The slot's ASSIGNED host comes from the admin's Booking Hosts schedule
+ * (services/bookingRoster.js), first match wins:
+ *   time-slot rule (that date → that weekday → every day) → specific date →
+ *   month → weekday → the everyday host (Bookable switch on) → the founder
+ *   (the default host).
+ * So the founder is assigned only where nothing else is.
  *
- * The slot: a time is offered when at least one host in its date's pool has
- * it open in their own schedule: their weekly hours (Booking Availability),
- * past their minimum notice. Block Host (Host Unavailability) is NOT applied:
- * it is an independent module and never hides, disables or reassigns a time
- * (see getBookingRules in utils/bookingWindow.js). A time is free when at
- * least one of those hosts is also not booked then. A booking goes to the
- * first free host in display order. A time every host has open but is booked
- * for is shown as booked. A time no host has open is left out. So a booking
- * with one host never hides or disables a time that another eligible host
- * can take.
+ * Who actually takes the slot, in this order, the first who has the time
+ * open in their own Booking Availability (weekly hours, past their minimum
+ * notice) and is not already booked then:
+ *   1. the assigned host,
+ *   2. the date's day host (when a time rule named someone else),
+ *   3. the everyday host,
+ *   4. the founder.
+ * Hosts 2–4 are cover, so a time the assigned host can't take is still
+ * offered when someone else can. A time every one of them has open but is
+ * booked for is shown as booked. A time none of them has open is left out.
+ * Block Host (Host Unavailability) is NOT applied: it is an independent
+ * module and never hides, disables or reassigns a time (see getBookingRules
+ * in utils/bookingWindow.js).
  *
- * The day host (`hostFor`): the scheduled host, or the founder when the
- * scheduled host has no free slot that day. This is still what the admin's
- * schedule preview shows. The booking page's host card shows `featuredFor`,
- * the first host in display order with a free slot that day.
+ * The day host (`hostFor`): the date's scheduled host, or the founder when
+ * the scheduled host has no free slot that day. The admin's schedule preview
+ * shows this. The booking page's host card shows `viewerDay(...).host` until a
+ * slot is picked, then that slot's own host.
  *
  * Each host's availability and bookings are their own. Nothing here writes to
  * the database. The availability feed, the booking gate and the WhatsApp
@@ -45,15 +47,11 @@ const isDateStr = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
 const dateMs = (dateStr) => Date.parse(`${dateStr}T00:00:00Z`);
 const shiftDate = (dateStr, n) => new Date(dateMs(dateStr) + n * DAY_MS).toISOString().slice(0, 10);
 const sameHost = (a, b) => String(a?._id) === String(b?._id);
-
-/** The admin's display order: sortOrder, then creation time, then id. */
-const byDisplayOrder = (a, b) => {
-  const so = (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0);
-  if (so) return so;
-  const ca = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-  const cb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-  if (ca !== cb) return ca - cb;
-  return String(a._id) < String(b._id) ? -1 : String(a._id) > String(b._id) ? 1 : 0;
+/* The list, each host once, in the order given. */
+const uniqueHosts = (list) => {
+  const out = [];
+  for (const h of list) if (h && !out.some((x) => sameHost(x, h))) out.push(h);
+  return out;
 };
 
 /**
@@ -121,17 +119,32 @@ const buildPlanner = async ({ fromDate, toDate = fromDate, now = Date.now() }) =
   };
 
   const pools = new Map();
-  /** The date's eligible hosts, in display order (see the header). */
+  /** Every host who may take some time on studio date `date`: the time-rule
+      hosts, the day host, the everyday host and the founder. */
   const candidatesFor = (date) => {
-    if (pools.has(date)) return pools.get(date);
-    const { host: scheduled, everyday } = resolve(date);
-    const list = [];
-    for (const h of [scheduled, everyday, defaultHost]) {
-      if (h && !list.some((x) => sameHost(x, h))) list.push(h);
+    if (!pools.has(date)) {
+      const { host: scheduled, everyday } = resolve(date);
+      pools.set(date, uniqueHosts([
+        ...resolve.timeRulesOn(date).map((r) => r.host), scheduled, everyday, defaultHost,
+      ]));
     }
-    list.sort(byDisplayOrder);
-    pools.set(date, list);
-    return list;
+    return pools.get(date);
+  };
+
+  /**
+   * Who may take the time `startUtc`, in the order they are tried: the
+   * assigned host, then cover (see the header).
+   * @returns {{assigned: object, source: string, order: object[]}}
+   */
+  const candidatesAt = (startUtc) => {
+    const wall = wallIn(ROSTER_TIMEZONE, Date.parse(startUtc));
+    const assigned = resolve.at(wall.date, wall.time);
+    const { host: scheduled, everyday } = resolve(wall.date);
+    return {
+      assigned: assigned.host,
+      source: assigned.source,
+      order: uniqueHosts([assigned.host, scheduled, everyday, defaultHost]),
+    };
   };
 
   const decided = new Map();
@@ -151,48 +164,26 @@ const buildPlanner = async ({ fromDate, toDate = fromDate, now = Date.now() }) =
     return result;
   };
 
-  /** Does any eligible host have a free slot on studio date `date`? */
-  const dateHasFree = async (date) => {
-    for (const h of candidatesFor(date)) {
-      for (const s of (await slotsOf(h, date)).upcoming) {
-        if (!s.booked) return true;
-      }
-    }
-    return false;
-  };
-
   /**
-   * Who the booking page's host card shows for a studio date: the first host
-   * in display order with a free slot that day. If nobody has one, the day
-   * host.
-   */
-  const featuredFor = async (date) => {
-    for (const h of candidatesFor(date)) {
-      if (await hasFree(h, date)) return h;
-    }
-    return (await hostFor(date)).host;
-  };
-
-  /**
-   * The slots on a viewer-zone date, combined across every eligible host.
-   * A time is listed when any host eligible on its own studio date has it
-   * open; for a visitor far from the studio, one of their days spans two
-   * studio days. It is `booked` when every such host is booked then.
-   * `slot.hostId` is who would take it. It is internal and never sent to
-   * visitors.
+   * The slots on a viewer-zone date. A time is listed when any host who may
+   * take it (candidatesAt) has it open; for a visitor far from the studio,
+   * one of their days spans two studio days. It is `booked` when every such
+   * host is booked then. `slot.hostId` is who takes it: the assigned host
+   * when they can, else the first free cover.
+   *
+   * `host` is who the card shows before a slot is picked: the date's day
+   * host when they take any free slot that day, else whoever takes the
+   * first free slot, else the day host (hostFor).
    */
   const viewerDay = async (viewerDate, viewerTz) => {
-    const hosts = [];
-    for (const d of [shiftDate(viewerDate, -1), viewerDate, shiftDate(viewerDate, 1)]) {
-      for (const h of candidatesFor(d)) if (!hosts.some((x) => sameHost(x, h))) hosts.push(h);
-    }
+    const hosts = uniqueHosts([shiftDate(viewerDate, -1), viewerDate, shiftDate(viewerDate, 1)]
+      .flatMap((d) => candidatesFor(d)));
 
     const byKey = new Map();
     for (const h of hosts) {
       const config = await configOf(h);
       const { slots } = slotsForViewerDate(config, viewerDate, viewerTz, { includePast: true, now });
       for (const s of slots) {
-        if (!candidatesFor(studioDateOf(s.startUtc)).some((x) => sameHost(x, h))) continue;
         if (!byKey.has(s.slotKey)) byKey.set(s.slotKey, { slot: s, hosts: [] });
         byKey.get(s.slotKey).hosts.push(h);
       }
@@ -200,38 +191,54 @@ const buildPlanner = async ({ fromDate, toDate = fromDate, now = Date.now() }) =
 
     const all = [...byKey.values()].sort((a, b) => Date.parse(a.slot.startUtc) - Date.parse(b.slot.startUtc));
     const slots = [];
+    let configured = 0;
     for (const { slot, hosts: offering } of all) {
+      const { order } = candidatesAt(slot.startUtc);
+      const eligible = order.filter((h) => offering.some((x) => sameHost(x, h)));
+      if (!eligible.length) continue;
+      configured += 1;
       const open = [];
-      for (const h of offering) if (await isOpenAt(h, slot.startUtc)) open.push(h);
+      for (const h of eligible) if (await isOpenAt(h, slot.startUtc)) open.push(h);
       if (!open.length) continue; // past, or inside everyone's notice
-      open.sort(byDisplayOrder);
       const cover = open.find((h) => !isBooked(h, slot.startUtc));
-      slots.push({ ...slot, booked: !cover, hostId: cover ? String(cover._id) : null });
+      slots.push({ ...slot, booked: !cover, hostId: cover ? String(cover._id) : null, host: cover || null });
     }
 
-    const featured = await featuredFor(viewerDate);
+    const { host: scheduled } = resolve(viewerDate);
+    const free = slots.filter((x) => !x.booked);
+    const featured = free.some((x) => sameHost(x.host, scheduled))
+      ? scheduled
+      : free.length ? free[0].host : (await hostFor(viewerDate)).host;
     return {
       host: featured,
       config: await configOf(featured),
-      configured: all.length,
+      configured,
       slots,
     };
   };
 
+  /** Does any host have a free slot on studio date `date`? */
+  const dateHasFree = async (date) =>
+    (await viewerDay(date, ROSTER_TIMEZONE)).slots.some((x) => !x.booked);
+
+  /** Who the booking page's host card shows for a studio date (see viewerDay). */
+  const featuredFor = async (date) => (await viewerDay(date, ROSTER_TIMEZONE)).host;
+
   return {
-    hostFor, featuredFor, viewerDay, candidatesFor, dateHasFree,
+    hostFor, featuredFor, viewerDay, candidatesFor, candidatesAt, dateHasFree,
   };
 };
 
 /**
- * The hosts to try for a booking at `instant`, in display order (see the
- * header).
- * @returns {Promise<{candidates: object[]}>}
+ * The hosts to try for a booking at `instant`, in order: the assigned host
+ * first, then cover (see the header).
+ * @returns {Promise<{candidates: object[], assigned: object}>}
  */
 const bookingCandidatesAt = async (instant, { now = Date.now() } = {}) => {
   const date = studioDateOf(instant);
   const planner = await buildPlanner({ fromDate: date, now });
-  return { candidates: planner.candidatesFor(date) };
+  const { order, assigned } = planner.candidatesAt(new Date(instant).toISOString());
+  return { candidates: order, assigned };
 };
 
 module.exports = { buildPlanner, bookingCandidatesAt };

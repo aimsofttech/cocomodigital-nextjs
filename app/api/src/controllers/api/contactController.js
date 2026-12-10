@@ -76,8 +76,9 @@ const hosts = async (req, res) => {
  * GET /api/contact/host[?date=YYYY-MM-DD]
  *
  * The person the booking page's host card shows for a studio date (default:
- * today): the first eligible host, in display order, with a free slot that
- * day (services/bookingPlanner.js). Public fields only.
+ * today) before a time is picked: the host assigned to that date when they
+ * take any free slot, else whoever takes the first free slot
+ * (services/bookingPlanner.js → viewerDay). Public fields only.
  */
 const host = async (req, res) => {
   const date = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date || '')) ? req.query.date : studioToday();
@@ -98,14 +99,17 @@ const host = async (req, res) => {
  *                                    so the calendar can disable the rest.
  *   ?from=<iso>&to=<iso>             legacy: just the taken slot keys in a range.
  *
- * Date and month modes combine every eligible host of each date (the
- * scheduled host, the everyday host and the founder;
- * services/bookingPlanner.js). A time is offered while ANY of them has it open,
- * and free while ANY of them is also unbooked then. So one host's booking
- * never hides a time or a date another host can take. Block Host entries are
- * not applied (utils/bookingWindow.js → getBookingRules). A `host`
- * parameter is ignored there — visitors don't choose. The legacy range mode
- * still reads `host` (default: the founder).
+ * Date and month modes follow the admin's Booking Hosts schedule
+ * (services/bookingPlanner.js): each time goes to its assigned host (time-slot
+ * rule → date → month → weekday → everyday host → the founder), with the day
+ * host, the everyday host and the founder as cover when the assigned host
+ * can't take it. A time is offered while ANY of them has it open, and free
+ * while ANY of them is also unbooked then. Day mode names, per slot, who
+ * takes it (`hostId`, resolved in `hosts`), so the page shows the right host
+ * for the time picked. Block Host entries are not applied
+ * (utils/bookingWindow.js → getBookingRules). A `host` parameter is ignored
+ * there — visitors don't choose. The legacy range mode still reads `host`
+ * (default: the founder).
  */
 const availability = async (req, res) => {
   const { from, to, date, month, tz } = req.query;
@@ -141,6 +145,9 @@ const availability = async (req, res) => {
     const zone = isValidTimeZone(tz) ? tz : ROSTER_TIMEZONE;
     const planner = await buildPlanner({ fromDate: date });
     const day = await planner.viewerDay(date, zone);
+    // Everyone who takes a slot that day, public fields only.
+    const slotHosts = new Map();
+    for (const x of day.slots) if (x.host) slotHosts.set(String(x.host._id), publicHost(x.host));
     return res.json({
       status: 'success',
       date,
@@ -155,7 +162,10 @@ const availability = async (req, res) => {
         startUtc: x.startUtc,
         slotKey: x.slotKey,
         booked: x.booked,
+        // Who takes this time; null when it is booked with everyone.
+        hostId: x.hostId,
       })),
+      hosts: [...slotHosts.values()],
       booked: day.slots.filter((x) => x.booked).map((x) => x.slotKey),
     });
   }
@@ -203,11 +213,13 @@ const freeConsultation = async (req, res) => {
   const consultationCategoryId = req.body.consultationCategoryId ?? req.body.consultation_category_id;
   if (!name || !email) return res.status(400).json({ status: 'error', message: 'Name and email are required' });
 
-  /* The host the page showed for the chosen date. Optional, and it does not
-     decide who is assigned: the booking goes to the first of the date's hosts
-     who is free at that instant (services/bookingPlanner.js), so a host booked
-     a moment ago never sends the visitor back to pick again while another
-     host can take the call. A host that doesn't exist is refused. */
+  /* The host the page showed for the chosen time. Optional, and it does not
+     decide who is assigned: the server works the host out again from the
+     admin's Booking Hosts schedule — the time's assigned host, else the
+     first free cover (services/bookingPlanner.js) — so the page can never
+     pick the host. A host booked a moment ago never sends the visitor back to
+     pick again while another host can take the call; the response names the
+     host actually booked. A host that doesn't exist is refused. */
   const hostRef = req.body.host_id ?? req.body.hostId ?? req.body.host;
 
   /* Only a zone this runtime recognises is used. The browser can send '' (or
@@ -239,10 +251,10 @@ const freeConsultation = async (req, res) => {
        wall-clock fields: a direct caller can omit meeting_date/meeting_time,
        or state a timezone they aren't in, and the instant they actually asked
        for is still the one measured against the studio's schedule. */
-    /* Visitors don't choose who takes the call: the booking goes to the first
-       free eligible host in the admin's display order. A `host` the page
-       still sends is only checked to be real, so a garbled request fails
-       cleanly. It does not change who is assigned. */
+    /* Visitors don't choose who takes the call: the booking goes to the
+       time's assigned host, else the first free cover. A `host` the page
+       sends is only checked to be real, so a garbled request fails cleanly.
+       It does not change who is assigned. */
     if (hostRef !== undefined && hostRef !== null && String(hostRef).trim()) {
       const named = await resolveHost(hostRef, { requireActive: false });
       if (!named.ok) {

@@ -270,13 +270,24 @@ export const bookingHostApi = {
   saveRoster: (data: BookingRosterInput) => api.put(`${BASE}/booking-hosts/roster`, data),
 };
 
-/* Who is bookable day by day. For a studio (IST) date the first matching rule
-   wins: a specific date, then a whole month, then a weekday; days with no
-   rule go to the everyday host (Bookable switch), else the default host. */
+/* Who takes calls, by time slot and day. For a studio (IST) time the first
+   matching rule wins: a time-slot rule (that date, then that weekday, then
+   every day), then a specific date, a whole month, a weekday; anything with
+   no rule goes to the everyday host (Bookable switch), else the default host. */
+export interface BookingRosterTimeRule {
+  /** Scope: this date; else `weekday` (0 = Sunday); else every day. */
+  date?: string;
+  weekday?: number;
+  /** "HH:mm" in India time, on the quarter hour; `to` is exclusive and may be "24:00". */
+  from: string;
+  to: string;
+  hostId: string;
+}
 export interface BookingRosterInput {
   weekly?: { weekday: number; hostId: string }[];
   months?: { month: string; hostId: string }[];
   dates?: { date: string; hostId: string }[];
+  times?: BookingRosterTimeRule[];
 }
 export interface BookingRosterPreviewDay {
   date: string;
@@ -291,6 +302,8 @@ export interface BookingRosterPreviewDay {
   fallback: boolean;
   /** Whether anyone has a free 15-minute slot left that day. */
   open: boolean;
+  /** Time-slot rules that apply that day, most specific first. */
+  times?: { from: string; to: string; scope: 'date' | 'weekday' | 'daily'; hostId: string; hostName: string }[];
 }
 export interface BookingRoster extends Required<BookingRosterInput> {
   updatedAt?: string;

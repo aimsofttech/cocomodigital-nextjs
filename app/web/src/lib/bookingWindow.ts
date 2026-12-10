@@ -67,6 +67,8 @@ export interface AvailabilitySlot {
   slotKey: string;
   /** Already held by another pending/confirmed meeting. */
   booked: boolean;
+  /** Who takes this time (Admin → Booking Hosts); null when booked or not said. */
+  host: BookingHost | null;
 }
 
 export interface DayAvailability {
@@ -75,8 +77,8 @@ export interface DayAvailability {
   /** The admin has nothing configured for this date — not "today's slots ran out". */
   closed: boolean;
   slots: AvailabilitySlot[];
-  /** Who is bookable on this date (the admin's day-wise schedule); null if
-      the feed didn't say. */
+  /** Who the card shows for this date before a time is picked; null if
+      the feed didn't say. Each slot names its own host. */
   host: BookingHost | null;
 }
 
@@ -108,6 +110,14 @@ export function localMonthKey(date: Date): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
 }
 
+/* The feed names each slot's host by id and lists those hosts once. */
+const isHost = (h: any): h is BookingHost => Boolean(h?.id && h.name);
+function withHosts(slots: any[], hosts: unknown): AvailabilitySlot[] {
+  const byId = new Map<string, BookingHost>();
+  if (Array.isArray(hosts)) for (const h of hosts) if (isHost(h)) byId.set(h.id, h);
+  return slots.map((s) => ({ ...s, host: (s?.hostId && byId.get(String(s.hostId))) || null }));
+}
+
 /**
  * The day's bookable slots, in the viewer's timezone.
  *
@@ -135,7 +145,7 @@ export async function fetchDayAvailability(
       date,
       timezone: data?.timezone || timeZone,
       closed: Boolean(data?.closed),
-      slots: Array.isArray(data?.slots) ? (data.slots as AvailabilitySlot[]) : [],
+      slots: Array.isArray(data?.slots) ? withHosts(data.slots, data.hosts) : [],
       host: data?.host?.id && data.host.name ? (data.host as BookingHost) : null,
     };
   } catch {

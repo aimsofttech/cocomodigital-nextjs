@@ -1,9 +1,10 @@
 'use strict';
 
 /**
- * Day-wise bookable hosts. See models/BookingRoster.js for the rules; this is
- * the one place they are applied, so the booking page, the availability feed
- * and the booking gate can never disagree about who is bookable on a date.
+ * Who is assigned to take calls, by time slot, date, month and weekday. See
+ * models/BookingRoster.js for the rules; this is the one place they are
+ * applied, so the booking page, the availability feed and the booking gate
+ * can never disagree about who is assigned to a time.
  */
 
 const mongoose = require('mongoose');
@@ -24,6 +25,8 @@ const isDate = (s) => {
   const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
   return d.getUTCFullYear() === +m[1] && d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3];
 };
+const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const isTime = (s) => TIME_RE.test(String(s || ''));
 const isMonth = (s) => {
   const m = MONTH_RE.exec(String(s || ''));
   return !!m && +m[2] >= 1 && +m[2] <= 12;
@@ -43,22 +46,50 @@ const studioDateOf = (instant) => wallClockInZone(new Date(instant), ROSTER_TIME
 /** Today's studio date. */
 const studioToday = (now = Date.now()) => studioDateOf(now);
 
-const emptyRoster = () => ({ weekly: [], months: [], dates: [] });
+const emptyRoster = () => ({ weekly: [], months: [], dates: [], times: [] });
+
+/* A time rule as stored, without the keys its scope doesn't use. */
+const cleanTime = (e) => ({
+  ...(e.date ? { date: e.date } : {}),
+  ...(e.date || e.weekday === undefined || e.weekday === null ? {} : { weekday: e.weekday }),
+  from: e.from,
+  to: e.to,
+  hostId: e.hostId,
+});
 
 /** The stored roster (lean), or an empty one. */
 const getRoster = async () => {
   const doc = await BookingRoster.findOne({ key: 'default' }).lean();
-  return doc ? { weekly: doc.weekly || [], months: doc.months || [], dates: doc.dates || [], updatedAt: doc.updatedAt } : emptyRoster();
+  return doc
+    ? {
+      weekly: doc.weekly || [],
+      months: doc.months || [],
+      dates: doc.dates || [],
+      times: (doc.times || []).map(cleanTime),
+      updatedAt: doc.updatedAt,
+    }
+    : emptyRoster();
 };
+
+/* Which scope a time rule has: 'date', 'weekday' or 'daily'. */
+const timeScope = (e) => (e.date ? 'date' : Number.isInteger(e.weekday) ? 'weekday' : 'daily');
 
 /**
  * Load the roster and hosts once and return a function resolving any studio
- * date to its bookable host — cheap to call for every date of a month.
+ * date to its day host — cheap to call for every date of a month.
  *
- * @returns {Promise<(dateStr: string) => {host: object, source: string, everyday: object}>}
+ * @returns {Promise<((dateStr: string) => {host: object, source: string, everyday: object}) & {
+ *   at: (dateStr: string, time: string) => {host: object, source: string, rule?: object},
+ *   timeRulesOn: (dateStr: string) => Array<{from, to, host, scope}>,
+ * }>}
+ *   The function itself answers for a whole date, ignoring time rules.
  *   `source` says which rule decided: 'date' | 'month' | 'weekday' |
  *   'everyday' | 'default'. `everyday` is the everyday host (the founder
  *   when nobody's Bookable switch is on), whatever the date.
+ *   `at` answers for one studio time ("HH:mm"): a matching time rule first
+ *   (source 'time'), else the date's answer.
+ *   `timeRulesOn` lists the time rules that apply on a date, most specific
+ *   scope first.
  */
 const buildResolver = async () => {
   const defaultHost = await getDefaultHost();
@@ -94,7 +125,40 @@ const buildResolver = async () => {
     if (everyday && !everyday.isDefault) return { host: everyday, source: 'everyday' };
     return { host: defaultHost, source: 'default' };
   };
-  return (dateStr) => ({ ...decide(dateStr), everyday });
+  /* Time rules, by scope. Within one scope ranges never overlap
+     (parseRosterInput refuses that), so the first match is the only one. */
+  const timed = { date: new Map(), weekday: new Map(), daily: [] };
+  for (const e of roster.times || []) {
+    const h = byId.get(String(e.hostId));
+    if (!h) continue; // a deleted host's rule is ignored
+    const rule = { ...cleanTime(e), host: h, scope: timeScope(e) };
+    if (rule.scope === 'date') {
+      if (!timed.date.has(e.date)) timed.date.set(e.date, []);
+      timed.date.get(e.date).push(rule);
+    } else if (rule.scope === 'weekday') {
+      if (!timed.weekday.has(e.weekday)) timed.weekday.set(e.weekday, []);
+      timed.weekday.get(e.weekday).push(rule);
+    } else {
+      timed.daily.push(rule);
+    }
+  }
+  const timeRulesOn = (dateStr) => {
+    const wd = isDate(dateStr) ? weekdayOfDate(dateStr) : null;
+    return [
+      ...(timed.date.get(dateStr) || []),
+      ...(wd === null ? [] : timed.weekday.get(wd) || []),
+      ...timed.daily,
+    ];
+  };
+
+  const resolver = (dateStr) => ({ ...decide(dateStr), everyday });
+  resolver.timeRulesOn = timeRulesOn;
+  resolver.at = (dateStr, time) => {
+    const rule = timeRulesOn(dateStr).find((r) => r.from <= time && time < r.to);
+    if (rule) return { host: rule.host, source: 'time', rule };
+    return decide(dateStr);
+  };
+  return resolver;
 };
 
 /** The bookable host on one studio date. */
@@ -122,7 +186,9 @@ const parseRosterInput = async (body, current) => {
     return { id: v };
   };
 
-  const out = { weekly: current.weekly, months: current.months, dates: current.dates };
+  const out = {
+    weekly: current.weekly, months: current.months, dates: current.dates, times: current.times || [],
+  };
 
   if (src.weekly !== undefined) {
     if (!Array.isArray(src.weekly)) return { ok: false, message: '`weekly` must be a list.' };
@@ -164,6 +230,52 @@ const parseRosterInput = async (body, current) => {
     out.dates = [...seen.values()].sort((a, b) => (a.date < b.date ? -1 : 1));
   }
 
+  if (src.times !== undefined) {
+    if (!Array.isArray(src.times)) return { ok: false, message: '`times` must be a list.' };
+    if (src.times.length > 1000) return { ok: false, message: 'Too many time-slot rules.' };
+    const list = [];
+    for (const e of src.times) {
+      const from = String(e?.from || '').trim();
+      const to = String(e?.to || '').trim();
+      const date = String(e?.date || '').trim();
+      const hasWeekday = e?.weekday !== undefined && e?.weekday !== null && e?.weekday !== '';
+      const weekday = hasWeekday ? Number(e.weekday) : null;
+      if (date && hasWeekday) return { ok: false, message: 'A time-slot rule is for a date or a weekday, not both.' };
+      if (date && !isDate(date)) return { ok: false, message: `"${date}" is not a date (YYYY-MM-DD).` };
+      if (hasWeekday && (!Number.isInteger(weekday) || weekday < 0 || weekday > 6)) {
+        return { ok: false, message: 'A weekday must be 0 (Sunday) to 6 (Saturday).' };
+      }
+      // "24:00" may end a range: the last slot of the day is 23:45.
+      if (!isTime(from) || !(isTime(to) || to === '24:00')) {
+        return { ok: false, message: 'Times must be HH:mm (24-hour), e.g. 15:00.' };
+      }
+      if (Number(from.slice(3)) % 15 || Number(to.slice(3)) % 15) {
+        return { ok: false, message: 'Times must be on the quarter hour (:00, :15, :30 or :45).' };
+      }
+      if (!(from < to)) return { ok: false, message: `${from}–${to}: the end must be after the start.` };
+      const h = checkHost(e?.hostId, `Time slot ${from}–${to}`);
+      if (h.error) return { ok: false, message: h.error };
+      if (h.skip) continue;
+      list.push({
+        ...(date ? { date } : {}),
+        ...(hasWeekday ? { weekday } : {}),
+        from, to, hostId: h.id,
+      });
+    }
+    /* Two rules of the same scope (same date, same weekday, or both every
+       day) may not overlap: which one wins would be a guess. */
+    const scopeKey = (e) => (e.date ? `d:${e.date}` : e.weekday !== undefined ? `w:${e.weekday}` : 'all');
+    list.sort((a, b) => (scopeKey(a) < scopeKey(b) ? -1 : scopeKey(a) > scopeKey(b) ? 1 : a.from < b.from ? -1 : 1));
+    for (let i = 1; i < list.length; i++) {
+      const a = list[i - 1];
+      const b = list[i];
+      if (scopeKey(a) === scopeKey(b) && b.from < a.to) {
+        return { ok: false, message: `Time-slot rules ${a.from}–${a.to} and ${b.from}–${b.to} overlap on the same day. Change or remove one.` };
+      }
+    }
+    out.times = list;
+  }
+
   return { ok: true, value: out };
 };
 
@@ -181,13 +293,14 @@ const saveRoster = async (value, updatedBy = null) => {
 const removeHostFromRoster = async (hostId) => {
   await BookingRoster.updateOne(
     { key: 'default' },
-    { $pull: { weekly: { hostId }, months: { hostId }, dates: { hostId } } },
+    { $pull: { weekly: { hostId }, months: { hostId }, dates: { hostId }, times: { hostId } } },
   );
 };
 
 /**
- * Who is bookable on each of the next `days` studio dates from `from`.
- * @returns {Promise<Array<{date, weekday, hostId, hostName, source}>>}
+ * Who is assigned on each of the next `days` studio dates from `from`: the
+ * day host, plus the time-slot rules that apply that day.
+ * @returns {Promise<Array<{date, weekday, hostId, hostName, source, times}>>}
  */
 const previewRoster = async (from = studioToday(), days = 14) => {
   const resolve = await buildResolver();
@@ -196,7 +309,12 @@ const previewRoster = async (from = studioToday(), days = 14) => {
   return Array.from({ length: n }, (_, i) => {
     const date = addDays(start, i);
     const { host, source } = resolve(date);
-    return { date, weekday: weekdayOfDate(date), hostId: String(host._id), hostName: host.name, source };
+    const times = resolve.timeRulesOn(date).map((r) => ({
+      from: r.from, to: r.to, scope: r.scope, hostId: String(r.host._id), hostName: r.host.name,
+    }));
+    return {
+      date, weekday: weekdayOfDate(date), hostId: String(host._id), hostName: host.name, source, times,
+    };
   });
 };
 

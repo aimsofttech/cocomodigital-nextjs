@@ -43,12 +43,14 @@ const previewWithFallback = async (from, days) => {
  * discovery call with. Each host's schedule is edited separately, through
  * /admin/api/meeting-availability?hostId=<id>.
  *
- * Who is bookable is decided per studio date (services/bookingRoster.js):
- * the day-wise schedule (specific dates, months, weekdays) first, then the
- * "everyday" host — the one with the Bookable switch (`active`) on; at most
- * one, so switching a host on switches the others off — and, if nobody is
- * switched on, the founder. The website books whoever is bookable on the
- * chosen date, and that host receives the notifications.
+ * Who takes a call is decided per time slot (services/bookingRoster.js):
+ * time-slot rules first, then the day-wise schedule (specific dates, months,
+ * weekdays), then the "everyday" host — the one with the Bookable switch
+ * (`active`) on; at most one, so switching a host on switches the others
+ * off — and, if nobody is switched on, the founder. The website shows and
+ * books the host assigned to the time picked (with cover when that host
+ * can't take it; services/bookingPlanner.js), and that host receives the
+ * notifications.
  */
 
 const EMAIL_RE = /^\S+@\S+\.\S+$/;
@@ -333,7 +335,7 @@ const roster = async (req, res) => {
   res.json({ status: 'success', data: { ...value, preview } });
 };
 
-// PUT /admin/api/booking-hosts/roster   { weekly?, months?, dates? }
+// PUT /admin/api/booking-hosts/roster   { weekly?, months?, dates?, times? }
 // Each list replaces the stored one; an omitted list is kept.
 const updateRoster = async (req, res) => {
   const current = await getRoster();

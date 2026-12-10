@@ -81,7 +81,9 @@ const createContactEnquiry = async ({ name, email, phone, subject, message, sour
  * still owns its response shapes; this holds the sequence every booking goes
  * through, whoever the caller is:
  *
- *   1. for each host who may take the time, in order (bookingPlanner.js):
+ *   1. for each host who may take the time — the time's assigned host from
+ *      the admin's Booking Hosts schedule first, then cover (day host,
+ *      everyday host, the founder; services/bookingPlanner.js):
  *      a. their own gate — Booking Availability: closed day, off-grid
  *         time, past / inside minimum notice (Block Host is not applied);
  *         refused → try the next host
@@ -116,8 +118,8 @@ const createContactEnquiry = async ({ name, email, phone, subject, message, sour
  * @param {string} [input.message]          used when notes is empty
  * @param {object} [input.raw]              extra CRM `source.raw` keys
  * @param {object} [input.host]             book exactly this BookingHost (lean
- *   doc), no other. Omitted (the website, the WhatsApp gateway) → whoever is
- *   free at that instant among the date's hosts (services/bookingPlanner.js).
+ *   doc), no other. Omitted (the website, the WhatsApp gateway) → the time's
+ *   assigned host, else the first free cover (services/bookingPlanner.js).
  *   The gates, the taken check and the reservation key are the booked host's own.
  * @returns {Promise<
  *   {status:'created', doc: import('mongoose').Document, host: object} |
@@ -140,8 +142,8 @@ const createMeetingRequest = async ({
     ({ candidates } = await require('./bookingPlanner').bookingCandidatesAt(instant));
   }
 
-  /* Enforce the admin's availability server-side, host by host, in display
-     order. The picker already hides times nobody can take, but the endpoints
+  /* Enforce the admin's availability server-side, host by host, assigned host
+     first. The picker already hides times nobody can take, but the endpoints
      are reachable directly, so the UI's rule cannot be the only one. Each
      check runs on the UTC instant, not on the wall-clock fields, so a caller
      cannot side-step it by stating a timezone they aren't in. A host whose

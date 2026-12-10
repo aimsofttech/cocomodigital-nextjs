@@ -13,7 +13,7 @@ import ImageUpload from '@/components/ui/ImageUpload';
 import BookableSchedule from './BookableSchedule';
 import Tooltip from '@/components/ui/Tooltip';
 import {
-  CalendarDaysIcon, PencilSquareIcon, PlusIcon, StarIcon, TrashIcon, UserGroupIcon,
+  CalendarDaysIcon, PencilSquareIcon, PlusIcon, StarIcon, TrashIcon,
 } from '@heroicons/react/24/outline';
 import toast from 'react-hot-toast';
 
@@ -165,23 +165,6 @@ export default function BookingHosts() {
           </button>
         }
       />
-
-      <div className="card p-4 mb-5 flex items-start gap-3 text-sm text-gray-600">
-        <UserGroupIcon className="w-5 h-5 text-gray-400 flex-shrink-0 mt-0.5" />
-        <p>
-          Who takes calls is set <strong className="text-gray-900">day by day</strong> in the Bookable schedule
-          below — by specific date, by month or by weekday. Any day it doesn&apos;t cover goes to the
-          everyday host:{' '}
-          {bookableHost ? (
-            <strong className="text-gray-900">{bookableHost.name}</strong>
-          ) : (
-            <><strong className="text-gray-900">{defaultHostName}</strong> (nobody is switched on, so the default host)</>
-          )}
-          . Only one host can be the everyday host; switching another on switches the current one off.
-          Whoever is bookable on a date gets that day&apos;s booking emails (new request, confirmed,
-          rescheduled, cancelled, reminder) and the calendar invite.
-        </p>
-      </div>
 
       <div className="card p-0 overflow-x-auto">
         <table className="min-w-full text-sm">

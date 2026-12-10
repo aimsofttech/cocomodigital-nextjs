@@ -22,10 +22,12 @@ import { HostAvatar, HostLine } from "./hostDisplay";
    here. See src/lib/bookingWindow.ts for the client.
 
    The host shown on the card (name, title, photo) comes from the API too, and
-   can differ per date: the admin schedules who is bookable day by day (Admin
-   → Booking Hosts). The card shows today's host until a date's slots load,
-   then that date's host; the booking names the host shown, and the API checks
-   they are still bookable at that time. */
+   can differ per date and per time: the admin assigns hosts by time slot,
+   date, month and weekday (Admin → Booking Hosts), with the default host
+   where nothing is assigned. The card shows today's host until a date's slots
+   load, then that date's host, then — once a time is picked — that time's
+   own host. The booking names the host shown; the API works the host out
+   again and answers with the one actually booked. */
 
 function formatSlot(slot, hour12) {
   return slot.toLocaleTimeString([], {
@@ -160,18 +162,20 @@ const ScheduleMeeting = ({
       if (ctrl.signal.aborted) return;
       setDayAvail(data);
       setSlotsLoading(false);
-      // If the slot picked a moment ago is gone or now booked, drop it.
+      // If the slot picked a moment ago is gone or now booked, drop it; else
+      // take the fresh copy, whose host may have changed.
       setSelectedSlot((cur) =>
-        cur && data.slots.some((s) => s.slotKey === cur.slotKey && !s.booked) ? cur : null
+        (cur && data.slots.find((s) => s.slotKey === cur.slotKey && !s.booked)) || null
       );
     });
     return () => ctrl.abort();
   }, [calendarReady, selectedKey, timezone]);
 
   const timeSlots = dayAvail?.date === selectedKey ? dayAvail.slots : [];
-  /* Who the card shows: the selected date's host once its slots have loaded,
-     today's host before that. */
-  const host = (dayAvail?.date === selectedKey && dayAvail.host) || todayHost;
+  /* Who the card shows: the picked time's host; before a time is picked, the
+     selected date's host once its slots have loaded; today's host before that. */
+  const dayHost = (dayAvail?.date === selectedKey && dayAvail.host) || todayHost;
+  const host = selectedSlot?.host || dayHost;
 
   const handleConfirm = () => {
     if (!selectedDate || !selectedSlot) return;
