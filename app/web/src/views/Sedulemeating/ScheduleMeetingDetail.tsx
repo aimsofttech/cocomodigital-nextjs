@@ -226,6 +226,12 @@ const ScheduleMeetingDetails = () => {
         );
       }
       clearCart();
+      /* The API may hand the call to another host when the one shown can't
+         take that time (just booked by someone else) — same date and time. The
+         confirmation names whoever it actually went to. */
+      const okBody = await res.json().catch(() => null);
+      const assigned: BookingHost | null =
+        okBody?.host?.id && okBody.host.name ? (okBody.host as BookingHost) : pickedHost;
       setBookingInfo({
         date:      pickedDate!.toISOString(),
         time:      pickedTime,
@@ -233,9 +239,9 @@ const ScheduleMeetingDetails = () => {
         fullName:  `${formData.firstName} ${formData.lastName}`.trim(),
         firstName: formData.firstName,
         email:     formData.email,
-        hostName:  pickedHost?.name || "",
-        hostTitle: pickedHost?.title || "",
-        hostPhoto: pickedHost ? (pickedHost.photo || "") : "",
+        hostName:  assigned?.name || "",
+        hostTitle: assigned?.title || "",
+        hostPhoto: assigned ? (assigned.photo || "") : "",
       });
       setStage("confirmed");
       window.scrollTo({ top: 0, behavior: "smooth" });

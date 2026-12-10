@@ -81,14 +81,19 @@ const createContactEnquiry = async ({ name, email, phone, subject, message, sour
  * still owns its response shapes; this holds the sequence every booking goes
  * through, whoever the caller is:
  *
- *   1. the authoritative slot gate (closed day, blocked date, off-grid time,
- *      past / inside minimum notice)                       → 'not_offered'
- *   2. is the slot already held, pending or confirmed?     → 'taken'
- *   3. Meeting.create with status 'pending' — never anything else here
- *   4. duplicate-key on the slot_hold index (two callers raced past step 2)
- *                                                           → 'taken'
- *   5. owner + visitor "request received" emails — fire-and-forget
- *   6. CRM mirror, channel 'meeting' — fire-and-forget
+ *   1. for each host who may take the time, in order (bookingPlanner.js):
+ *      a. their own gate — Booking Availability: closed day, off-grid
+ *         time, past / inside minimum notice (Block Host is not applied);
+ *         refused → try the next host
+ *      b. is the slot already held with them, pending or confirmed? → next
+ *      c. Meeting.create with status 'pending' — never anything else here
+ *      d. duplicate-key on the slot_hold index (another caller took that
+ *         host at that instant a moment earlier) → next host
+ *      Nobody left: 'taken' if any host was only refused for being booked,
+ *      else 'not_offered'. The unique index is what makes simultaneous
+ *      requests safe: one host and instant can be held by one meeting only.
+ *   2. owner + visitor "request received" emails — fire-and-forget
+ *   3. CRM mirror, channel 'meeting' — fire-and-forget
  *
  * No calendar call, no Meet link: those happen only when an admin confirms.
  *
@@ -110,13 +115,12 @@ const createContactEnquiry = async ({ name, email, phone, subject, message, sour
  * @param {string} [input.notes]
  * @param {string} [input.message]          used when notes is empty
  * @param {object} [input.raw]              extra CRM `source.raw` keys
- * @param {object} [input.host]             the BookingHost being booked (lean
- *   doc). Omitted (the WhatsApp gateway) → whoever takes calls at that instant:
- *   the host the admin scheduled for the day, or the founder when that host
- *   has nothing free (services/bookingPlanner.js). The slot gate, the taken check and the
- *   reservation key are all that host's own.
+ * @param {object} [input.host]             book exactly this BookingHost (lean
+ *   doc), no other. Omitted (the website, the WhatsApp gateway) → whoever is
+ *   free at that instant among the date's hosts (services/bookingPlanner.js).
+ *   The gates, the taken check and the reservation key are the booked host's own.
  * @returns {Promise<
- *   {status:'created', doc: import('mongoose').Document} |
+ *   {status:'created', doc: import('mongoose').Document, host: object} |
  *   {status:'not_offered', message:string} |
  *   {status:'taken', message:string}>}
  *   `message` is plain and safe to show to the caller.
@@ -126,63 +130,85 @@ const createMeetingRequest = async ({
   name, email, phone, company, service, source_page, notes, message, raw, host: chosenHost,
 }) => {
   const instant = new Date(startUtc);
-  const host = chosenHost || (Number.isNaN(instant.getTime())
-    ? await getDefaultHost()
+  let candidates;
+  if (chosenHost) {
+    candidates = [chosenHost];
+  } else if (Number.isNaN(instant.getTime())) {
+    candidates = [await getDefaultHost()];
+  } else {
     // Required lazily: bookingPlanner → bookingHosts → (this module's deps).
-    : await require('./bookingPlanner').hostTakingAt(instant));
-
-  /* Enforce the admin's availability server-side. The picker already hides
-     disabled days and slots, but the endpoints are reachable directly, so the
-     UI's rule cannot be the only one. The check runs on the UTC instant, not
-     on the wall-clock fields, so a caller cannot side-step it by stating a
-     timezone they aren't in. */
-  const slotCheck = await validateBookingInstant(startUtc, { availabilityKey: availabilityKeyFor(host) });
-  if (!slotCheck.ok) {
-    return { status: 'not_offered', message: slotCheck.message };
+    ({ candidates } = await require('./bookingPlanner').bookingCandidatesAt(instant));
   }
 
-  // Namespaced per host, so only THIS host's meetings can make the slot taken.
-  const slot_key = hostSlotKey(host, startUtc);
-  const taken = await Meeting.findOne({ slot_key, status: { $in: ['pending', 'confirmed'] } }).lean();
-  if (taken) {
-    return { status: 'taken', message: 'That time slot is no longer available. Please pick another.' };
-  }
-
-  /* Without a usable visitor zone, the stored wall-clock is re-derived in the
-     studio's zone so date, time and zone always describe the same instant —
-     the visitor's emails then show the slot in studio time, labelled as such. */
-  const storedTz = visitorTz || slotCheck.config.timezone;
-  const wall = visitorTz ? null : wallClockInZone(startUtc, storedTz);
-
-  const assignedTo = assignmentFor(host);
-
+  /* Enforce the admin's availability server-side, host by host, in display
+     order. The picker already hides times nobody can take, but the endpoints
+     are reachable directly, so the UI's rule cannot be the only one. Each
+     check runs on the UTC instant, not on the wall-clock fields, so a caller
+     cannot side-step it by stating a timezone they aren't in. A host whose
+     Booking Availability doesn't offer the time is skipped; one who is
+     already booked is skipped too; the first one left gets the booking. */
   let doc;
-  try {
-    doc = await Meeting.create({
-      userName: name,
-      email,
-      phone,
-      companyName: company,
-      meetingDate: wall ? wall.date : meeting_date,
-      meetingTime: wall ? wall.time : meeting_time,
-      meetingTimezone: storedTz,
-      meeting_start_utc: startUtc,
-      slot_key,
-      duration: 15,
-      notes: notes || message,
-      service,
-      source_page,
-      status: 'pending',
-      hostId: host._id,
-      hostName: host.name,
-      ...(assignedTo ? { assignedTo, assignedBy: 'booking', assignedAt: new Date() } : {}),
-    });
-  } catch (err) {
-    if (err && err.code === 11000) {
-      return { status: 'taken', message: 'That time slot was just booked. Please pick another.' };
+  let host;
+  let sawTaken = false;
+  let lostRace = false;
+  let refusal = null;
+  for (const candidate of candidates) {
+    const check = await validateBookingInstant(startUtc, { availabilityKey: availabilityKeyFor(candidate) });
+    if (!check.ok) { refusal = refusal || check.message; continue; }
+
+    // Namespaced per host, so only THIS host's meetings can make the slot taken.
+    const slot_key = hostSlotKey(candidate, startUtc);
+    const taken = await Meeting.findOne({ slot_key, status: { $in: ['pending', 'confirmed'] } }).lean();
+    if (taken) { sawTaken = true; continue; }
+
+    /* Without a usable visitor zone, the stored wall-clock is re-derived in the
+       studio's zone so date, time and zone always describe the same instant —
+       the visitor's emails then show the slot in studio time, labelled as such. */
+    const storedTz = visitorTz || check.config.timezone;
+    const wall = visitorTz ? null : wallClockInZone(startUtc, storedTz);
+    const assignedTo = assignmentFor(candidate);
+
+    try {
+      doc = await Meeting.create({
+        userName: name,
+        email,
+        phone,
+        companyName: company,
+        meetingDate: wall ? wall.date : meeting_date,
+        meetingTime: wall ? wall.time : meeting_time,
+        meetingTimezone: storedTz,
+        meeting_start_utc: startUtc,
+        slot_key,
+        duration: 15,
+        notes: notes || message,
+        service,
+        source_page,
+        status: 'pending',
+        hostId: candidate._id,
+        hostName: candidate.name,
+        ...(assignedTo ? { assignedTo, assignedBy: 'booking', assignedAt: new Date() } : {}),
+      });
+    } catch (err) {
+      // Someone booked this host at this instant a moment ago — try the next.
+      if (err && err.code === 11000) { sawTaken = true; lostRace = true; continue; }
+      throw err;
     }
-    throw err;
+    host = candidate;
+    break;
   }
+
+  if (!doc) {
+    if (sawTaken) {
+      return {
+        status: 'taken',
+        message: lostRace
+          ? 'That time slot was just booked. Please pick another.'
+          : 'That time slot is no longer available. Please pick another.',
+      };
+    }
+    return { status: 'not_offered', message: refusal || 'That time is not available for booking. Please pick one of the offered slots.' };
+  }
+  const assignedTo = assignmentFor(host);
 
   // Not awaited — the slot is already reserved; sendMail logs its own
   // delivery result, this catch only covers a failure building the message.
@@ -213,7 +239,7 @@ const createMeetingRequest = async ({
     },
   });
 
-  return { status: 'created', doc };
+  return { status: 'created', doc, host };
 };
 
 module.exports = { createContactEnquiry, createMeetingRequest };

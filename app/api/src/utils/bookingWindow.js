@@ -304,6 +304,29 @@ const getAvailabilityConfig = async (key = DEFAULT_AVAILABILITY_KEY) => {
 };
 
 /**
+ * The rules a host BOOKS by: their Booking Availability alone — weekly days
+ * and slots, minimum notice and timezone. This is the only source of truth for
+ * the times visitors are offered and can book (the public calendar and slot
+ * list, the booking gate, the WhatsApp intake and the admin reschedule picker
+ * all read it).
+ *
+ * Block Host (Host Unavailability, models/HostUnavailability.js) is NOT
+ * applied: it is an independent module with its own data and never hides,
+ * disables or refuses a time configured here. Blocked dates and
+ * date-specific hours stored on the availability document from before are
+ * kept in the database untouched but are not applied either (the Booking
+ * Availability page no longer shows or edits them).
+ */
+const getBookingRules = async (key = DEFAULT_AVAILABILITY_KEY) => {
+  const config = await getAvailabilityConfig(key);
+  return {
+    ...config,
+    blockedDates: [],
+    dateOverrides: [],
+  };
+};
+
+/**
  * Validate an admin-submitted configuration.
  *
  * @returns {{ok: true, value: object} | {ok: false, message: string}}
@@ -605,7 +628,7 @@ const validateBookingInstant = async (startUtc, opts = {}) => {
     return { ok: false, message: 'Invalid meeting date or time.' };
   }
 
-  const config = await getAvailabilityConfig(availabilityKey);
+  const config = await getBookingRules(availabilityKey);
   const wall = wallClockInZone(instant, config.timezone);
   if (!wall) return { ok: false, message: 'Invalid meeting date or time.' };
 
@@ -684,6 +707,7 @@ module.exports = {
   normalizeConfig,
   parseConfigInput,
   getAvailabilityConfig,
+  getBookingRules,
   invalidateAvailabilityCache,
 
   enabledSlotsOn,

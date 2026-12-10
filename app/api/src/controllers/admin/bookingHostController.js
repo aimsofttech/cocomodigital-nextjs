@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const BookingHost = require('../../models/BookingHost');
 const Meeting = require('../../models/Meeting');
 const MeetingAvailability = require('../../models/MeetingAvailability');
+const HostUnavailability = require('../../models/HostUnavailability');
 const {
   getAvailabilityConfig,
   invalidateAvailabilityCache,
@@ -15,8 +16,9 @@ const {
 const { buildPlanner } = require('../../services/bookingPlanner');
 
 /* The schedule preview plus what actually happens each day: whether the
-   scheduled host has a free slot, and who takes the day if not (the founder,
-   when he has one). */
+   scheduled host has a free slot, who takes the day if not (the founder,
+   when he has one), and whether visitors can book the date at all (any
+   eligible host free). */
 const previewWithFallback = async (from, days) => {
   const preview = await previewRoster(from, days);
   if (!preview.length) return preview;
@@ -24,7 +26,7 @@ const previewWithFallback = async (from, days) => {
   const out = [];
   for (const p of preview) {
     const taking = await planner.hostFor(p.date);
-    const free = (await planner.slotsOf(taking.host, p.date)).upcoming.some((x) => !x.booked);
+    const free = await planner.dateHasFree(p.date);
     out.push({
       ...p,
       takenById: String(taking.host._id),
@@ -318,6 +320,7 @@ const destroy = async (req, res) => {
   await removeHostFromRoster(host._id);
   const key = availabilityKeyFor(host);
   await MeetingAvailability.deleteOne({ key });
+  await HostUnavailability.deleteMany({ hostId: host._id });
   invalidateAvailabilityCache(key);
 
   res.json({ status: 'success', message: 'Booking host deleted' });

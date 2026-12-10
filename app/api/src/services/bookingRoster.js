@@ -55,9 +55,10 @@ const getRoster = async () => {
  * Load the roster and hosts once and return a function resolving any studio
  * date to its bookable host — cheap to call for every date of a month.
  *
- * @returns {Promise<(dateStr: string) => {host: object, source: string}>}
+ * @returns {Promise<(dateStr: string) => {host: object, source: string, everyday: object}>}
  *   `source` says which rule decided: 'date' | 'month' | 'weekday' |
- *   'everyday' | 'default'.
+ *   'everyday' | 'default'. `everyday` is the everyday host (the founder
+ *   when nobody's Bookable switch is on), whatever the date.
  */
 const buildResolver = async () => {
   const defaultHost = await getDefaultHost();
@@ -82,7 +83,9 @@ const buildResolver = async () => {
   const byMonth = pick(roster.months, 'month');
   const byWeekday = pick(roster.weekly, 'weekday');
 
-  return (dateStr) => {
+  /* `everyday` rides along on every answer: the planner offers that host as
+     cover for a time the day's own host cannot take (bookingPlanner.js). */
+  const decide = (dateStr) => {
     if (byDate.has(dateStr)) return { host: byDate.get(dateStr), source: 'date' };
     const month = String(dateStr).slice(0, 7);
     if (byMonth.has(month)) return { host: byMonth.get(month), source: 'month' };
@@ -91,6 +94,7 @@ const buildResolver = async () => {
     if (everyday && !everyday.isDefault) return { host: everyday, source: 'everyday' };
     return { host: defaultHost, source: 'default' };
   };
+  return (dateStr) => ({ ...decide(dateStr), everyday });
 };
 
 /** The bookable host on one studio date. */

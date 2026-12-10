@@ -10,7 +10,7 @@ import {
   QuestionMarkCircleIcon, NewspaperIcon, UsersIcon, UserIcon, PhoneIcon,
   TrophyIcon,
   ArrowUpTrayIcon,
-  CalendarDaysIcon,
+  CalendarDaysIcon, NoSymbolIcon,
   ArrowTrendingUpIcon, CursorArrowRaysIcon,
   MicrophoneIcon,
   ShieldCheckIcon, UserPlusIcon,
@@ -199,8 +199,9 @@ const navigation: NavItem[] = [
     children: [
       { label: 'Contact Us', path: '/contact/contact-us', icon: EnvelopeIcon },
       { label: 'Meeting Requests', path: '/contact/meetings', icon: PhoneIcon },
-      { label: 'Booking Hosts', path: '/contact/booking-hosts', icon: UserGroupIcon },
       { label: 'Booking Availability', path: '/contact/meeting-availability', icon: CalendarDaysIcon },
+      { label: 'Booking Hosts', path: '/contact/booking-hosts', icon: UserGroupIcon },
+      { label: 'Block Host', path: '/contact/host-unavailability', icon: NoSymbolIcon },
     ],
   },
   /* Super Admin only. Both entries disappear for every other role because

@@ -8,7 +8,7 @@ const {
   resolveHost, listActiveHosts, publicHost,
 } = require('../../services/bookingHosts');
 const { studioToday, ROSTER_TIMEZONE } = require('../../services/bookingRoster');
-const { buildPlanner, hostTakingAt } = require('../../services/bookingPlanner');
+const { buildPlanner } = require('../../services/bookingPlanner');
 const { ingestSafe: crmIngest } = require('../../crm/services/leadIngest');
 const { lookupLocation, publicIpOrNull } = require('../../services/geoLocation');
 const logger = require('../../utils/logger');
@@ -75,15 +75,14 @@ const hosts = async (req, res) => {
 /**
  * GET /api/contact/host[?date=YYYY-MM-DD]
  *
- * The person taking calls on a studio date (default: today): the host the
- * admin scheduled, or the founder when the scheduled host has nothing free
- * that day — see services/bookingPlanner.js. What the booking page's host
- * card shows before a date's slots have loaded. Public fields only.
+ * The person the booking page's host card shows for a studio date (default:
+ * today): the first eligible host, in display order, with a free slot that
+ * day (services/bookingPlanner.js). Public fields only.
  */
 const host = async (req, res) => {
   const date = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date || '')) ? req.query.date : studioToday();
   const planner = await buildPlanner({ fromDate: date });
-  res.json({ status: 'success', date, data: publicHost((await planner.hostFor(date)).host) });
+  res.json({ status: 'success', date, data: publicHost(await planner.featuredFor(date)) });
 };
 
 /**
@@ -99,10 +98,12 @@ const host = async (req, res) => {
  *                                    so the calendar can disable the rest.
  *   ?from=<iso>&to=<iso>             legacy: just the taken slot keys in a range.
  *
- * Date and month modes use, for each date, the host taking calls that day —
- * the scheduled host, or the founder when the scheduled host has nothing
- * free (services/bookingPlanner.js) — and that host's own hours and
- * bookings. A date is open while its host has a free slot. A `host`
+ * Date and month modes combine every eligible host of each date (the
+ * scheduled host, the everyday host and the founder;
+ * services/bookingPlanner.js). A time is offered while ANY of them has it open,
+ * and free while ANY of them is also unbooked then. So one host's booking
+ * never hides a time or a date another host can take. Block Host entries are
+ * not applied (utils/bookingWindow.js → getBookingRules). A `host`
  * parameter is ignored there — visitors don't choose. The legacy range mode
  * still reads `host` (default: the founder).
  */
@@ -202,10 +203,11 @@ const freeConsultation = async (req, res) => {
   const consultationCategoryId = req.body.consultationCategoryId ?? req.body.consultation_category_id;
   if (!name || !email) return res.status(400).json({ status: 'error', message: 'Name and email are required' });
 
-  /* The host the page showed for the chosen date. Optional: the booking always
-     goes to whoever takes calls at that instant (services/bookingPlanner.js); a
-     named host that no longer is — the admin changed the schedule while the
-     visitor was booking — is refused rather than silently swapped. */
+  /* The host the page showed for the chosen date. Optional, and it does not
+     decide who is assigned: the booking goes to the first of the date's hosts
+     who is free at that instant (services/bookingPlanner.js), so a host booked
+     a moment ago never sends the visitor back to pick again while another
+     host can take the call. A host that doesn't exist is refused. */
   const hostRef = req.body.host_id ?? req.body.hostId ?? req.body.host;
 
   /* Only a zone this runtime recognises is used. The browser can send '' (or
@@ -237,24 +239,19 @@ const freeConsultation = async (req, res) => {
        wall-clock fields: a direct caller can omit meeting_date/meeting_time,
        or state a timezone they aren't in, and the instant they actually asked
        for is still the one measured against the studio's schedule. */
-    // The scheduled host, or the founder if the scheduled host has nothing free that day.
-    const bookable = await hostTakingAt(resolvedStartUtc);
+    /* Visitors don't choose who takes the call: the booking goes to the first
+       free eligible host in the admin's display order. A `host` the page
+       still sends is only checked to be real, so a garbled request fails
+       cleanly. It does not change who is assigned. */
     if (hostRef !== undefined && hostRef !== null && String(hostRef).trim()) {
       const named = await resolveHost(hostRef, { requireActive: false });
       if (!named.ok) {
         return res.status(400).json({ status: 'error', message: named.message });
       }
-      if (String(named.host._id) !== String(bookable._id)) {
-        return res.status(400).json({
-          status: 'error',
-          message: `${named.host.name} is not taking calls at that time any more. Please reload the page and pick a time again.`,
-        });
-      }
     }
     const result = await createMeetingRequest({
       startUtc: resolvedStartUtc, visitorTz, meeting_date, meeting_time, meeting_timezone,
       name, email, phone, company, service, source_page, notes, message,
-      host: bookable,
     });
     if (result.status === 'not_offered') {
       return res.status(400).json({ status: 'error', message: result.message });
@@ -269,7 +266,13 @@ const freeConsultation = async (req, res) => {
     captureMeetingLocation(result.doc._id, req)
       .catch((err) => logger.error(`Location capture failed for meeting ${result.doc._id}: ${err.message}`));
 
-    return res.status(201).json({ status: 'success', message: 'Meeting request submitted. You will receive a confirmation email once your meeting is approved.', data: result.doc });
+    return res.status(201).json({
+      status: 'success',
+      message: 'Meeting request submitted. You will receive a confirmation email once your meeting is approved.',
+      data: result.doc,
+      // Who the call is with — the confirmation screen shows this host.
+      host: publicHost(result.host),
+    });
   }
 
   // ── General consultation lead (no meeting slot) ───────────────────────────

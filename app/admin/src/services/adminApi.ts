@@ -338,3 +338,39 @@ export const meetingAvailabilityApi = {
   }, hostId?: string) =>
     api.put(`${BASE}/meeting-availability`, data, { params: hostId ? { hostId } : undefined }),
 };
+
+/* Admin → Host Unavailability: when each booking host cannot take calls — a
+   whole date, a time range or a single slot on a date, or a weekday every
+   week. Separate from Booking Availability (meetingAvailabilityApi), which
+   is a host's weekly days and slots. Every change is saved on its own. */
+export type HostBlockKind = 'date' | 'weekly';
+export interface HostBlock {
+  id: string;
+  kind: HostBlockKind;
+  date: string | null;
+  weekday: number | null;
+  start: string;
+  end: string;
+  allDay: boolean;
+  note: string;
+}
+export interface HostBlockInput {
+  hostId?: string;
+  kind: HostBlockKind;
+  date?: string;
+  weekday?: number;
+  allDay?: boolean;
+  start?: string;
+  end?: string;
+  note?: string;
+}
+/* Each call returns { data: { host, timezone, blocks: HostBlock[] } }; the
+   write calls also return existingBookings, the host's meetings inside the
+   block, which are kept as they are. */
+export const hostUnavailabilityApi = {
+  list: (hostId?: string) =>
+    api.get(`${BASE}/host-unavailability`, { params: hostId ? { hostId } : undefined }),
+  create: (data: HostBlockInput) => api.post(`${BASE}/host-unavailability`, data),
+  update: (id: string, data: HostBlockInput) => api.put(`${BASE}/host-unavailability/${id}`, data),
+  remove: (id: string) => api.delete(`${BASE}/host-unavailability/${id}`),
+};

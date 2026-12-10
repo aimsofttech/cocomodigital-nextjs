@@ -11,6 +11,7 @@ const logger = require('../../utils/logger');
 // through the one module the public booking path also uses.
 const {
   getAvailabilityConfig,
+  getBookingRules,
   slotsForViewerDate,
   validateBookingSlot,
 } = require('../../utils/bookingWindow');
@@ -255,7 +256,7 @@ const availability = async (req, res) => {
     host = resolved.host;
   }
 
-  const config = await getAvailabilityConfig(availabilityKeyFor(host));
+  const config = await getBookingRules(availabilityKeyFor(host));
   const { configured, slots } = slotsForViewerDate(config, date, config.timezone);
   if (!slots.length) {
     /* No bookable slot: either the day is switched off / has no times, or every

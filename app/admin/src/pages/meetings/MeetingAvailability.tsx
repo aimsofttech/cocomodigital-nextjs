@@ -5,7 +5,6 @@ import {
   meetingAvailabilityApi,
   type AvailabilityConfig,
   type AvailabilityDay,
-  type AvailabilityOverride,
   type BookingHost,
 } from '@/services/adminApi';
 import PageHeader from '@/components/ui/PageHeader';
@@ -13,15 +12,18 @@ import ContentLoader from '@/components/ui/ContentLoader';
 import Tooltip from '@/components/ui/Tooltip';
 import {
   ArrowPathIcon, CheckIcon, ClockIcon, DocumentDuplicateIcon,
-  ChevronDownIcon, GlobeAltIcon, NoSymbolIcon, PlusIcon, XMarkIcon,
-  CalendarDaysIcon, UserIcon,
+  ChevronDownIcon, GlobeAltIcon, UserIcon,
 } from '@heroicons/react/24/outline';
 import toast from 'react-hot-toast';
 
 /**
- * The booking schedule visitors see for ONE booking host: which weekdays are
- * open, which 15-minute slots each one offers, closed dates, and
- * date-specific hours.
+ * The weekly booking schedule of ONE booking host: which weekdays are open
+ * and which 15-minute slots each one offers. Blocking a host on a date, a
+ * time or a weekday is a separate module, Host Unavailability
+ * (pages/meetings/HostUnavailability.tsx). Blocked dates and date-specific
+ * hours saved here before are kept in the database as they are (the save
+ * leaves them out, so the API keeps them) but are no longer applied to
+ * bookings.
  *
  * Everything on this page comes from (and goes back to) that host's
  * `meeting_availability` document — each host has their own, so editing one
@@ -66,16 +68,6 @@ const cloneDays = (days: AvailabilityDay[]): AvailabilityDay[] =>
 
 const sameDays = (a: AvailabilityDay[], b: AvailabilityDay[]): boolean =>
   JSON.stringify(a) === JSON.stringify(b);
-
-const cloneOverrides = (list: AvailabilityOverride[] = []): AvailabilityOverride[] =>
-  list.map((o) => ({ date: o.date, slots: [...o.slots] }))
-    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
-
-/** Weekday (0 = Sunday) of a "YYYY-MM-DD" date, read as written. */
-const weekdayOfDate = (dateStr: string): number => {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
-};
 
 /* A short list for the zone picker. Any IANA name can be typed — the API
    validates it. */
@@ -122,27 +114,6 @@ const sameList = (a: string[], b: string[]): boolean => {
   if (a.length !== b.length) return false;
   const sortedB = [...b].sort();
   return [...a].sort().every((s, i) => s === sortedB[i]);
-};
-
-/** Today's calendar date in the studio's zone — the earliest date worth blocking. */
-const todayIn = (timezone: string): string => {
-  try {
-    // en-CA renders as YYYY-MM-DD, which is the format the API stores.
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
-    }).format(new Date());
-  } catch {
-    return new Date().toISOString().slice(0, 10);
-  }
-};
-
-/** "2026-08-13" → "Thu, 13 Aug 2026", read as written (no zone shift). */
-const fmtDate = (dateStr: string): string => {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  if (!y || !m || !d) return dateStr;
-  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-GB', {
-    timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short', year: 'numeric',
-  });
 };
 
 /** Preset pill: filled when active, tinted-flat when not. */
@@ -346,83 +317,10 @@ function DayCard({
   );
 }
 
-/** One date-specific-hours entry: summary row, expandable slot grid. */
-function OverrideCard({
-  override, allSlots, weekdayName, past, onChange, onRemove,
-}: {
-  override: AvailabilityOverride;
-  allSlots: string[];
-  weekdayName: string;
-  past: boolean;
-  onChange: (next: AvailabilityOverride) => void;
-  onRemove: () => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const selected = useMemo(() => new Set(override.slots), [override.slots]);
-  const setSlots = (slots: string[]) => onChange({ ...override, slots: [...new Set(slots)].sort() });
-  const summary = override.slots.length
-    ? summarise({ weekday: 0, enabled: true, slots: override.slots }, allSlots)
-    : 'Closed all day';
-
-  return (
-    <div className={`rounded-lg border ${past ? 'border-gray-200 bg-gray-50' : 'border-blue-200 bg-blue-50/40'}`}>
-      <div className="flex items-center gap-3 px-3 py-2">
-        <div className="min-w-0 flex-1">
-          <p className={`text-sm font-semibold ${past ? 'text-gray-400' : 'text-gray-900'}`}>
-            {fmtDate(override.date)}
-            {past && <span className="font-normal text-gray-400"> · past</span>}
-          </p>
-          <p className="text-xs text-gray-500">{summary} · replaces {weekdayName}&apos;s hours</p>
-        </div>
-        <button type="button" onClick={() => setOpen((v) => !v)}
-          className="flex items-center gap-1 text-xs font-medium text-gray-600 hover:text-gray-900 px-2 py-1 rounded"
-          aria-expanded={open}>
-          {open ? 'Hide times' : 'Edit times'}
-          <ChevronDownIcon className={`w-4 h-4 transition-transform ${open ? 'rotate-180' : ''}`} />
-        </button>
-        <Tooltip content={`Remove — ${fmtDate(override.date)} follows ${weekdayName}'s hours again`}>
-          <button type="button" onClick={onRemove} aria-label={`Remove hours for ${fmtDate(override.date)}`}
-            className="rounded-full p-1 text-gray-500 hover:bg-red-100 hover:text-red-700">
-            <XMarkIcon className="w-4 h-4" strokeWidth={2.5} />
-          </button>
-        </Tooltip>
-      </div>
-      {open && (
-        <div className="border-t border-gray-100 px-3 py-3 space-y-2">
-          <div className="flex flex-wrap gap-2">
-            <button type="button" onClick={() => setSlots([])}
-              className="text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-red-50 text-red-600 hover:bg-red-100">
-              Closed all day
-            </button>
-            <button type="button" onClick={() => setSlots(allSlots.filter((s) => s >= BUSINESS_FROM && s <= BUSINESS_TO))}
-              className="text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200">
-              10:00 AM – 6:45 PM
-            </button>
-            <button type="button" onClick={() => setSlots([...allSlots])}
-              className="text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200">
-              All 24h
-            </button>
-          </div>
-          <SlotGrid
-            allSlots={allSlots}
-            selected={selected}
-            onToggle={(slot) => setSlots(selected.has(slot)
-              ? override.slots.filter((s) => s !== slot)
-              : [...override.slots, slot])}
-          />
-        </div>
-      )}
-    </div>
-  );
-}
-
 export default function MeetingAvailability() {
   const [searchParams, setSearchParams] = useSearchParams();
   const hostParam = searchParams.get('host') || '';
   const [hosts, setHosts] = useState<BookingHost[]>([]);
-  const [overrides, setOverrides] = useState<AvailabilityOverride[]>([]);
-  const [savedOverrides, setSavedOverrides] = useState<AvailabilityOverride[]>([]);
-  const [dateToOverride, setDateToOverride] = useState('');
   const [timezone, setTimezone] = useState('');
   const [savedTimezone, setSavedTimezone] = useState('');
   const [config, setConfig] = useState<AvailabilityConfig | null>(null);
@@ -430,9 +328,6 @@ export default function MeetingAvailability() {
   const [savedDays, setSavedDays] = useState<AvailabilityDay[]>([]);
   const [minNotice, setMinNotice] = useState(0);
   const [savedMinNotice, setSavedMinNotice] = useState(0);
-  const [blockedDates, setBlockedDates] = useState<string[]>([]);
-  const [savedBlockedDates, setSavedBlockedDates] = useState<string[]>([]);
-  const [dateToBlock, setDateToBlock] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [expanded, setExpanded] = useState<number | null>(null);
@@ -445,10 +340,6 @@ export default function MeetingAvailability() {
     setSavedDays(cloneDays(cfg.days));
     setMinNotice(cfg.minNoticeMinutes ?? 0);
     setSavedMinNotice(cfg.minNoticeMinutes ?? 0);
-    setBlockedDates([...(cfg.blockedDates ?? [])].sort());
-    setSavedBlockedDates([...(cfg.blockedDates ?? [])].sort());
-    setOverrides(cloneOverrides(cfg.dateOverrides));
-    setSavedOverrides(cloneOverrides(cfg.dateOverrides));
     setTimezone(cfg.timezone);
     setSavedTimezone(cfg.timezone);
   };
@@ -476,8 +367,6 @@ export default function MeetingAvailability() {
 
   const dirty = !sameDays(days, savedDays)
     || minNotice !== savedMinNotice
-    || !sameList(blockedDates, savedBlockedDates)
-    || JSON.stringify(overrides) !== JSON.stringify(savedOverrides)
     || timezone !== savedTimezone;
 
   const switchHost = (id: string) => {
@@ -511,8 +400,7 @@ export default function MeetingAvailability() {
     setDays((prev) => prev.map(patch));
 
   /* Load the default host's weekly hours (days incl. weekends, slots,
-     timezone, notice) into this host's form. Not saved until "Save changes";
-     this host's blocked dates and date-specific hours are left as they are. */
+     timezone, notice) into this host's form. Not saved until "Save changes". */
   const copyDefaultWeek = async () => {
     if (copyingDefault) return;
     setCopyingDefault(true);
@@ -535,7 +423,7 @@ export default function MeetingAvailability() {
     setSaving(true);
     try {
       const { data: res }: any = await meetingAvailabilityApi.update({
-        days, minNoticeMinutes: minNotice, blockedDates, dateOverrides: overrides, timezone,
+        days, minNoticeMinutes: minNotice, timezone,
       }, config?.host?.id || hostParam || undefined);
       applyConfig(res.data as AvailabilityConfig);
       toast.success(`${res.message || 'Booking availability updated'} — visitors see it immediately`);
@@ -563,93 +451,6 @@ export default function MeetingAvailability() {
   const names = config.weekdayNames;
   const openCount = days.filter((d) => d.enabled && d.slots.length).length;
 
-  const today = todayIn(config.timezone);
-  const pastBlocked = blockedDates.filter((d) => d < today);
-
-  const blockDate = (date: string) => {
-    if (!date) {
-      toast.error('Pick a date to block first.');
-      return;
-    }
-    if (blockedDates.includes(date)) {
-      toast.error(`${fmtDate(date)} is already blocked.`);
-      return;
-    }
-    setBlockedDates((prev) => [...prev, date].sort());
-    setDateToBlock('');
-  };
-
-  /* Removing a blocked date or a date's own hours is saved straight away —
-     the ✕ is the whole action, with no separate "Save changes" to forget.
-     Only that list is changed in what is stored: the rest of the stored
-     schedule is sent back as it was saved, so other unsaved edits on the page
-     stay unsaved (and still editable) rather than being saved by surprise. */
-  const persistRemoval = async (
-    change: { blockedDates?: string[]; dateOverrides?: AvailabilityOverride[] },
-    done: string,
-  ) => {
-    try {
-      await meetingAvailabilityApi.update({
-        days: savedDays,
-        minNoticeMinutes: savedMinNotice,
-        timezone: savedTimezone,
-        blockedDates: change.blockedDates ?? savedBlockedDates,
-        dateOverrides: change.dateOverrides ?? savedOverrides,
-      }, config?.host?.id || hostParam || undefined);
-      if (change.blockedDates) setSavedBlockedDates([...change.blockedDates].sort());
-      if (change.dateOverrides) setSavedOverrides(cloneOverrides(change.dateOverrides));
-      toast.success(done);
-      return true;
-    } catch (e: any) {
-      toast.error(e?.response?.data?.message || 'Could not remove it — please try again');
-      return false;
-    }
-  };
-
-  const unblockDates = async (dates: string[]) => {
-    const prevLocal = blockedDates;
-    setBlockedDates((prev) => prev.filter((d) => !dates.includes(d)));
-    const stored = savedBlockedDates.filter((d) => !dates.includes(d));
-    if (stored.length === savedBlockedDates.length) return; // never saved — nothing to remove
-    const ok = await persistRemoval(
-      { blockedDates: stored },
-      dates.length === 1 ? `${fmtDate(dates[0])} is unblocked` : `${dates.length} past dates cleared`,
-    );
-    if (!ok) setBlockedDates(prevLocal);
-  };
-  const unblockDate = (date: string) => unblockDates([date]);
-
-  /* A new date-specific entry starts from that weekday's current hours, so
-     the admin only edits the difference. */
-  const addOverride = (date: string) => {
-    if (!date) { toast.error('Pick a date first.'); return; }
-    if (overrides.some((o) => o.date === date)) {
-      toast.error(`${fmtDate(date)} already has its own hours.`);
-      return;
-    }
-    const weekday = days.find((d) => d.weekday === weekdayOfDate(date));
-    const slots = weekday && weekday.enabled ? [...weekday.slots] : [];
-    setOverrides((prev) => cloneOverrides([...prev, { date, slots }]));
-    setDateToOverride('');
-  };
-  const updateOverride = (next: AvailabilityOverride) =>
-    setOverrides((prev) => prev.map((o) => (o.date === next.date ? next : o)));
-  const removeOverrides = async (dates: string[]) => {
-    const prevLocal = overrides;
-    setOverrides((prev) => prev.filter((o) => !dates.includes(o.date)));
-    const stored = savedOverrides.filter((o) => !dates.includes(o.date));
-    if (stored.length === savedOverrides.length) return; // never saved — nothing to remove
-    const ok = await persistRemoval(
-      { dateOverrides: stored },
-      dates.length === 1
-        ? `${fmtDate(dates[0])} follows the weekly schedule again`
-        : `${dates.length} past dates cleared`,
-    );
-    if (!ok) setOverrides(prevLocal);
-  };
-  const removeOverride = (date: string) => removeOverrides([date]);
-  const pastOverrides = overrides.filter((o) => o.date < today);
-
   const businessSlots = allSlots.filter((s) => s >= BUSINESS_FROM && s <= BUSINESS_TO);
   const allEnabled = days.length > 0 && days.every((d) => d.enabled);
   const allDisabled = days.length > 0 && days.every((d) => !d.enabled);
@@ -667,8 +468,6 @@ export default function MeetingAvailability() {
               onClick={() => {
                 setDays(cloneDays(savedDays));
                 setMinNotice(savedMinNotice);
-                setBlockedDates([...savedBlockedDates]);
-                setOverrides(cloneOverrides(savedOverrides));
                 setTimezone(savedTimezone);
               }}
               disabled={!dirty || saving}
@@ -719,9 +518,13 @@ export default function MeetingAvailability() {
           </button>
         )}
         <span className="text-xs text-gray-500">
-          Each person&apos;s schedule is separate — saving here never changes anyone else&apos;s.
+          Each person&apos;s weekly days and times are separate — saving here never changes anyone
+          else&apos;s. To block a host on a date, a time or a weekday, use Block Host.
         </span>
-        <Link to="/contact/booking-hosts" className="ml-auto text-xs font-semibold text-blue-600 hover:underline">
+        <Link to="/contact/host-unavailability" className="ml-auto text-xs font-semibold text-blue-600 hover:underline">
+          Block host →
+        </Link>
+        <Link to="/contact/booking-hosts" className="text-xs font-semibold text-blue-600 hover:underline">
           Manage hosts →
         </Link>
       </div>
@@ -811,149 +614,6 @@ export default function MeetingAvailability() {
           <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
             You have unsaved changes — visitors still see the previously saved schedule.
           </p>
-        )}
-      </div>
-
-      {/* ── One-off closed dates ── */}
-      <div className="card p-4 mb-5 space-y-3">
-        <div className="flex items-start gap-2">
-          <NoSymbolIcon className="w-5 h-5 text-gray-400 flex-shrink-0 mt-0.5" />
-          <div>
-            <p className="text-sm font-semibold text-gray-900">Blocked dates</p>
-            <p className="text-xs text-gray-500 mt-0.5">
-              Close a specific date — a holiday or a day off. Nothing can be booked on a
-              blocked date even if its weekday is open below, and unblocking restores the
-              day's normal times. Dates are {config.timezone} calendar dates.
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            type="date"
-            value={dateToBlock}
-            min={today}
-            onChange={(e) => setDateToBlock(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); blockDate(dateToBlock); } }}
-            aria-label="Date to block"
-            className="text-xs border border-gray-200 rounded-lg px-2 py-1.5"
-          />
-          <button
-            type="button"
-            onClick={() => blockDate(dateToBlock)}
-            disabled={!dateToBlock}
-            className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-red-600 text-white shadow-sm hover:bg-red-700 disabled:opacity-50 disabled:hover:bg-red-600"
-          >
-            <PlusIcon className="w-3.5 h-3.5" strokeWidth={2.5} /> Block this date
-          </button>
-          {!!pastBlocked.length && (
-            <button
-              type="button"
-              onClick={() => unblockDates(pastBlocked)}
-              className="text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200"
-            >
-              Clear {pastBlocked.length} past date{pastBlocked.length === 1 ? '' : 's'}
-            </button>
-          )}
-        </div>
-
-        {blockedDates.length === 0 ? (
-          <p className="text-xs text-gray-400">
-            No blocked dates — every date follows the weekday schedule below.
-          </p>
-        ) : (
-          <div className="flex flex-wrap gap-1.5">
-            {blockedDates.map((date) => {
-              const past = date < today;
-              return (
-                <span
-                  key={date}
-                  className={`inline-flex items-center gap-1.5 text-xs font-semibold pl-2.5 pr-1.5 py-1 rounded-full border ${
-                    past
-                      ? 'bg-gray-50 border-gray-200 text-gray-400'
-                      : 'bg-red-50 border-red-200 text-red-700'
-                  }`}
-                >
-                  {fmtDate(date)}
-                  {past && <span className="font-normal text-gray-400">· past</span>}
-                  <Tooltip content={`Unblock ${fmtDate(date)}`}>
-                    <button
-                      type="button"
-                      onClick={() => unblockDate(date)}
-                      aria-label={`Unblock ${fmtDate(date)}`}
-                      className={`rounded-full p-0.5 transition-colors ${
-                        past ? 'hover:bg-gray-200 hover:text-gray-600' : 'hover:bg-red-200 hover:text-red-900'
-                      }`}
-                    >
-                      <XMarkIcon className="w-3.5 h-3.5" strokeWidth={2.5} />
-                    </button>
-                  </Tooltip>
-                </span>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {/* ── Date-specific hours ── */}
-      <div className="card p-4 mb-5 space-y-3">
-        <div className="flex items-start gap-2">
-          <CalendarDaysIcon className="w-5 h-5 text-gray-400 flex-shrink-0 mt-0.5" />
-          <div>
-            <p className="text-sm font-semibold text-gray-900">Date-specific hours</p>
-            <p className="text-xs text-gray-500 mt-0.5">
-              Give one date its own times — open a Saturday, finish early on a Friday, or hide a few
-              slots. The times you set replace that weekday&apos;s for that date only; remove the entry to
-              go back to the weekly schedule. A blocked date above stays closed regardless.
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            type="date"
-            value={dateToOverride}
-            min={today}
-            onChange={(e) => setDateToOverride(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addOverride(dateToOverride); } }}
-            aria-label="Date to set hours for"
-            className="text-xs border border-gray-200 rounded-lg px-2 py-1.5"
-          />
-          <button
-            type="button"
-            onClick={() => addOverride(dateToOverride)}
-            disabled={!dateToOverride}
-            className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-blue-600 text-white shadow-sm hover:bg-blue-700 disabled:opacity-50"
-          >
-            <PlusIcon className="w-3.5 h-3.5" strokeWidth={2.5} /> Set hours for this date
-          </button>
-          {!!pastOverrides.length && (
-            <button
-              type="button"
-              onClick={() => removeOverrides(pastOverrides.map((o) => o.date))}
-              className="text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200"
-            >
-              Clear {pastOverrides.length} past date{pastOverrides.length === 1 ? '' : 's'}
-            </button>
-          )}
-        </div>
-
-        {overrides.length === 0 ? (
-          <p className="text-xs text-gray-400">No date-specific hours — every date follows the weekly schedule.</p>
-        ) : (
-          <div className="space-y-2">
-            {overrides.map((o) => (
-              <OverrideCard
-                key={o.date}
-                override={o}
-                allSlots={allSlots}
-                weekdayName={names[weekdayOfDate(o.date)]}
-                past={o.date < today}
-                onChange={updateOverride}
-                onRemove={() => removeOverride(o.date)}
-              />
-            ))}
-          </div>
         )}
       </div>
 

@@ -125,7 +125,7 @@ const MODULES = [
     routePrefixes: ['/contact'],
     apiPrefixes: [
       '/contact-us', '/free-consultation', '/meetings', '/meeting-availability',
-      '/booking-hosts',
+      '/booking-hosts', '/host-unavailability',
     ],
   },
   {
