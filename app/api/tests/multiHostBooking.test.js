@@ -825,6 +825,10 @@ const test = async (name, fn) => {
     } finally { await restore(); }
   });
 
+  const slotHost0 = (feed, time) => feed.slots.find((x) => x.time === time)?.hostId;
+  let raviIdCache = null;
+  const raviId0 = () => raviIdCache;
+
   console.log('\nPer-slot assignment');
   const bt2 = istDateOn(3, 44); // Wed
   const bt3 = istDateOn(4, 44); // Thu
@@ -853,35 +857,39 @@ const test = async (name, fn) => {
     } finally { await restore(); }
   });
 
-  await test('scenario 3: a date assigned to Ravi → Ravi first, then the everyday host, then Anil', async () => {
+  await test('scenario 3: a date assigned to Ravi → Ravi first, then every host in sort order', async () => {
     const t = await call('POST', '/admin/api/booking-hosts', { name: 'Ravi Kumar', email: 'ravi@studio.test' });
     assert.strictEqual(t.status, 201, JSON.stringify(t.body));
     const ravi = t.body.data;
+    raviIdCache = String(ravi._id);
     await BookingHost.updateOne({ _id: ravi._id }, { $set: { sortOrder: 2 } });
     await setRoster({ dates: [{ date: bt3, hostId: ravi._id }] }); // Ravi is assigned on bt3
     try {
       assert.strictEqual((await dayFeed(bt3)).host.id, String(ravi._id), 'the card shows Ravi that day');
       assert.strictEqual(String((await book(slotOn(bt3, '12:15'))).body.data.hostId), String(ravi._id));
-      assert.strictEqual(String((await book(slotOn(bt3, '12:15'))).body.data.hostId), hid);
+      // Ravi booked → Anil (sort 0), then Priya (sort 1).
+      assert.strictEqual(String((await book(slotOn(bt3, '12:15'))).body.data.hostId), defaultHost.id);
       const feed = await dayFeed(bt3);
       assert.strictEqual(feed.slots.find((x) => x.time === '12:15').booked, false, 'the slot stays enabled');
-      assert.strictEqual(feed.slots.find((x) => x.time === '12:15').hostId, defaultHost.id);
+      assert.strictEqual(feed.slots.find((x) => x.time === '12:15').hostId, hid);
       const b = await book(slotOn(bt3, '12:15'));
       assert.strictEqual(b.status, 201, JSON.stringify(b.body));
-      assert.strictEqual(String(b.body.data.hostId), defaultHost.id);
-      assert.strictEqual((await book(slotOn(bt3, '12:15'))).status, 409);
-      // Ravi isn't eligible on a date nobody scheduled him for.
+      assert.strictEqual(String(b.body.data.hostId), hid);
+      assert.strictEqual((await book(slotOn(bt3, '12:15'))).status, 409, 'every host booked');
+      // On other dates Ravi is a fallback too, after the everyday host.
       const r2 = await book(slotOn(plusDays(bt3, 7), '11:00'));
-      assert.notStrictEqual(String(r2.body.data.hostId), String(ravi._id));
+      assert.strictEqual(String(r2.body.data.hostId), hid, 'the everyday host first');
     } finally { await clearRoster(); }
   });
 
-  await test('scenario 4: every eligible host unavailable at a time → only that time is disabled', async () => {
-    // Anil off 12:00–13:00 that day; Priya booked at 12:30.
+  await test('scenario 4: every host unavailable at a time → only that time is disabled', async () => {
+    // Anil off 12:00–13:00 that day; Priya, then Ravi, booked at 12:30.
     const gap = ['12:00', '12:15', '12:30', '12:45'];
     await putAv('', { days: weekWith(anilAv0, bt4, (d) => ({ ...d, slots: d.slots.filter((x) => !gap.includes(x)) })) });
     try {
       assert.strictEqual(String((await book(slotOn(bt4, '12:30'))).body.data.hostId), hid);
+      assert.strictEqual(slotHost0(await dayFeed(bt4), '12:30'), raviId0(), 'Ravi, next in sort order, covers');
+      assert.strictEqual(String((await book(slotOn(bt4, '12:30'))).body.data.hostId), raviId0());
       const feed = await dayFeed(bt4);
       assert.strictEqual(feed.slots.find((x) => x.time === '12:30').booked, true);
       assert.strictEqual(feed.slots.find((x) => x.time === '12:15').booked, false, 'Priya covers 12:15');
@@ -891,16 +899,16 @@ const test = async (name, fn) => {
     } finally { await restore(); }
   });
 
-  await test('simultaneous requests for one time → one per host (assigned, then fallback), the rest refused', async () => {
+  await test('simultaneous requests for one time → one per host (assigned, then sort order), the rest refused', async () => {
     const s = slotOn(bt4, '10:30');
-    const res = await Promise.all([1, 2, 3].map(() => book(s)));
-    assert.deepStrictEqual(res.map((r) => r.status).sort(), [201, 201, 409]);
+    const res = await Promise.all([1, 2, 3, 4].map(() => book(s)));
+    assert.deepStrictEqual(res.map((r) => r.status).sort(), [201, 201, 201, 409]);
     const held = await Meeting.find({ meeting_start_utc: new Date(s.startUtc), status: 'pending' }).lean();
-    assert.strictEqual(held.length, 2, 'exactly two meetings');
-    assert.deepStrictEqual(held.map((m) => String(m.hostId)).sort(), [hid, defaultHost.id].sort());
+    assert.strictEqual(held.length, 3, 'exactly one meeting per host');
+    assert.deepStrictEqual(held.map((m) => String(m.hostId)).sort(), [hid, defaultHost.id, raviId0()].sort());
   });
 
-  console.log('\nBlock Host (its own module; never affects booking availability)');
+  console.log('\nBlock Host (a blocked host is skipped; the next in sort order takes the time)');
   const huUrl = (rest = '') => `/admin/api/host-unavailability${rest}`;
   const blocksOf = async (id) => (await call('GET', huUrl(`?hostId=${id}`))).body.data.blocks;
   const block = (body) => call('POST', huUrl(), body);
@@ -938,72 +946,77 @@ const test = async (name, fn) => {
     assert.strictEqual((await block({ hostId: 'nobody', kind: 'date', date: hu2, allDay: true })).status, 404, 'unknown host');
   });
 
-  /* Block Host is independent of booking: Booking Availability alone decides
-     what visitors see and can book. A block never hides, disables, refuses or
-     reroutes a time — on the website, at the booking gate or in the admin
-     reschedule picker. */
-  await test('Anil blocked for a whole date → the date and all its times stay open; Anil still takes the booking', async () => {
+  /* A blocked host can't take the blocked times: the next available host in
+     sort order (Anil 0, Priya 1, Ravi 2) does. Anil is the assigned host on
+     these dates (set above). Only the blocked times move, never more. */
+  await test('Anil blocked for a whole date → the date stays open; the next host in sort order takes it', async () => {
     assert.ok((await openIn(hu1)).includes(hu1), 'the date is still selectable');
     const feed = await dayFeed(hu1);
-    assert.strictEqual(freeOf(feed).length, 96, 'every Booking Availability time is offered');
-    assert.strictEqual(feed.host.id, defaultHost.id, 'host card unaffected by the block');
+    assert.ok(freeOf(feed).every((x) => x.hostId !== defaultHost.id), 'Anil is never shown that day');
+    assert.strictEqual(slotHost0(feed, '15:00'), hid, 'Priya (sort 1) in her hours');
+    assert.strictEqual(slotHost0(feed, '20:00'), raviId0(), 'Ravi (sort 2) outside Priya\'s hours');
+    assert.strictEqual(feed.host.id, hid, 'the card shows the lowest available host in sort order');
     const b = await book(slotOn(hu1, '15:00'), { host_id: defaultHost.id });
     assert.strictEqual(b.status, 201, JSON.stringify(b.body));
-    assert.strictEqual(String(b.body.data.hostId), defaultHost.id, 'the block does not reroute the booking');
-    const late = await book(slotOn(hu1, '20:00'));
-    assert.strictEqual(late.status, 201, 'a time only Anil has open is still bookable');
+    assert.strictEqual(String(b.body.data.hostId), hid, 'never Anil while blocked');
+    assert.strictEqual(b.body.host.id, hid, 'the response names the host booked');
+    assert.strictEqual(String((await book(slotOn(hu1, '20:00'))).body.data.hostId), raviId0());
     assert.strictEqual((await BookingHost.findOne({ isDefault: true }).lean()).active, false, 'no status changed');
   });
 
-  await test('Anil blocked 14:00–15:00 → nothing hidden; those times book normally', async () => {
+  await test('Anil blocked 14:00–15:00 → only those times move; Anil keeps the rest', async () => {
     const r = await block({ hostId: defaultHost.id, kind: 'date', date: hu2, start: '14:00', end: '15:00' });
     assert.strictEqual(r.status, 201, JSON.stringify(r.body));
     const feed = await dayFeed(hu2);
-    assert.strictEqual(freeOf(feed).length, 96, 'nothing hidden');
-    assert.ok(timesOf(feed).includes('14:30'));
-    const inBlock = await book(slotOn(hu2, '14:30'));
-    assert.strictEqual(inBlock.status, 201, JSON.stringify(inBlock.body));
-    assert.strictEqual(String(inBlock.body.data.hostId), defaultHost.id, 'the assigned host, block ignored');
+    assert.strictEqual(freeOf(feed).length, 96, 'nothing hidden while another host is free');
+    assert.strictEqual(slotHost0(feed, '13:45'), defaultHost.id);
+    assert.strictEqual(slotHost0(feed, '14:30'), hid);
+    assert.strictEqual(slotHost0(feed, '15:00'), defaultHost.id, 'the end is not included');
+    const inBlock = await book(slotOn(hu2, '14:30'), { host_id: defaultHost.id });
+    assert.strictEqual(String(inBlock.body.data.hostId), hid, 'Priya, next in sort order');
     assert.strictEqual(inBlock.body.data.meetingTime, '14:30', 'time unchanged');
-    // Normal double-booking rules still apply: Anil taken → Priya → full.
-    assert.strictEqual(String((await book(slotOn(hu2, '14:30'))).body.data.hostId), hid);
-    assert.strictEqual((await book(slotOn(hu2, '14:30'))).status, 409, 'both hosts booked');
+    assert.strictEqual(String((await book(slotOn(hu2, '14:30'))).body.data.hostId), raviId0());
+    assert.strictEqual((await book(slotOn(hu2, '14:30'))).status, 409, 'Anil blocked, the others booked');
+    assert.strictEqual(String((await book(slotOn(hu2, '13:45'))).body.data.hostId), defaultHost.id);
   });
 
-  await test('a single slot blocked → still offered and bookable', async () => {
+  await test('a single slot blocked → only that slot moves', async () => {
     const r = await block({ hostId: defaultHost.id, kind: 'date', date: hu2, start: '16:00', end: '16:15' });
     assert.strictEqual(r.status, 201);
-    assert.ok(timesOf(await dayFeed(hu2)).includes('16:00'));
-    assert.strictEqual(String((await book(slotOn(hu2, '16:00'))).body.data.hostId), defaultHost.id);
+    const feed = await dayFeed(hu2);
+    assert.strictEqual(slotHost0(feed, '16:00'), hid);
+    assert.strictEqual(slotHost0(feed, '16:15'), defaultHost.id);
+    assert.strictEqual(String((await book(slotOn(hu2, '16:00'))).body.data.hostId), hid);
   });
 
-  await test('weekly block (every Thursday, all day) → Thursdays unchanged; editing and removing the block work', async () => {
+  await test('weekly block (every Thursday, all day) → Thursdays go to the next host; removing it brings Anil back', async () => {
     const wd = wdOf(hu3);
     const r = await block({ hostId: defaultHost.id, kind: 'weekly', weekday: wd, allDay: true });
     assert.strictEqual(r.status, 201, JSON.stringify(r.body));
     const weekly = r.body.data.blocks.find((b) => b.kind === 'weekly');
     for (const d of [hu3, plusDays(hu3, 7)]) {
-      assert.strictEqual(freeOf(await dayFeed(d)).length, 96, `all times on ${d}`);
-      assert.strictEqual(String((await book(slotOn(d, '11:00'))).body.data.hostId), defaultHost.id);
+      assert.strictEqual(String((await book(slotOn(d, '11:00'))).body.data.hostId), hid, `Priya on ${d}`);
     }
+    assert.strictEqual(slotHost0(await dayFeed(plusDays(hu3, 1)), '11:00'), hid, 'Friday: the everyday host, as normal');
     const ed = await call('PUT', huUrl(`/${weekly.id}`), { start: '13:00', end: '24:00' });
     assert.strictEqual(ed.status, 200, JSON.stringify(ed.body));
-    assert.deepStrictEqual([ed.body.data.blocks.find((b) => b.id === weekly.id).start], ['13:00'], 'edit stored');
+    assert.strictEqual(slotHost0(await dayFeed(hu3), '12:00'), defaultHost.id, 'mornings are Anil\'s again');
+    assert.strictEqual(slotHost0(await dayFeed(hu3), '13:00'), hid);
     const del = await unblock(weekly.id);
     assert.strictEqual(del.status, 200);
     assert.ok(!del.body.data.blocks.some((b) => b.id === weekly.id));
     assert.strictEqual((await unblock(weekly.id)).status, 404, 'already gone');
+    assert.strictEqual(String((await book(slotOn(hu3, '11:15'))).body.data.hostId), defaultHost.id, 'available again → Anil');
   });
 
-  await test('every eligible host blocked (whole day) → the date and its times stay open and bookable', async () => {
+  await test('every host blocked (whole day) → the date is greyed out and nothing can be booked', async () => {
     const d = plusDays(hu4, 7);
-    await block({ hostId: defaultHost.id, kind: 'date', date: d, allDay: true });
-    await block({ hostId: hid, kind: 'date', date: d, allDay: true });
-    assert.ok((await openIn(d)).includes(d), 'date not greyed out');
-    assert.strictEqual(freeOf(await dayFeed(d)).length, 96);
-    const b = await book(slotOn(d, '11:00'));
-    assert.strictEqual(b.status, 201, JSON.stringify(b.body));
-    assert.strictEqual(String(b.body.data.hostId), defaultHost.id);
+    const everyone = await BookingHost.find({}).lean();
+    for (const h of everyone) await block({ hostId: String(h._id), kind: 'date', date: d, allDay: true });
+    assert.ok(!(await openIn(d)).includes(d), 'date greyed out');
+    assert.strictEqual(freeOf(await dayFeed(d)).length, 0);
+    assert.strictEqual((await book(slotOn(d, '11:00'))).status, 400, 'refused at the booking gate too');
+    assert.strictEqual(await Meeting.countDocuments({ meetingDate: d }), 0);
   });
 
   await test('a block over existing bookings keeps them and reports how many', async () => {
@@ -1088,10 +1101,10 @@ const test = async (name, fn) => {
       assert.strictEqual(b.body.host.id, rid);
       const mails = await waitForMail(n, 2);
       assert.ok(mails.some((m) => recipients(m) === 'owner@studio.test,ravi@studio.test'), `${mails.map(recipients)}`);
-      // Ravi booked → the day's host covers, then Anil, then full.
-      assert.strictEqual(slotHost(await dayFeed(ts), '15:30'), hid);
-      assert.strictEqual(String((await book(slotOn(ts, '15:30'))).body.data.hostId), hid);
+      // Ravi booked → the next host in sort order: Anil (0), then Priya (1), then full.
+      assert.strictEqual(slotHost(await dayFeed(ts), '15:30'), defaultHost.id);
       assert.strictEqual(String((await book(slotOn(ts, '15:30'))).body.data.hostId), defaultHost.id);
+      assert.strictEqual(String((await book(slotOn(ts, '15:30'))).body.data.hostId), hid);
       assert.strictEqual((await book(slotOn(ts, '15:30'))).status, 409);
       // Other weekdays are unaffected.
       assert.strictEqual(slotHost(await dayFeed(plusDays(ts, 1)), '15:30'), hid);
@@ -1203,6 +1216,64 @@ const test = async (name, fn) => {
     } finally {
       await call('PUT', `/admin/api/booking-hosts/${hid}/status`, { active: true });
       await clearRoster();
+    }
+  });
+
+  console.log('\nAutomatic switching to the next available host (sort order)');
+  await test('four hosts by sort order: blocked hosts are skipped one by one; all blocked → not bookable; unblocked → back to the first', async () => {
+    const amit = (await call('POST', '/admin/api/booking-hosts', { name: 'Amit Sharma', email: 'amit@studio.test', sortOrder: 3 })).body.data;
+    const order = [defaultHost.id, hid, rid, String(amit._id)]; // sort 0, 1, 2, 3
+    // Anil is the everyday host, as in the admin's example.
+    await call('PUT', `/admin/api/booking-hosts/${defaultHost.id}/status`, { active: true });
+    const D = istDateOn(2, 86); // a Tuesday: everyone works 11:00
+    const T = '11:00';
+    const ids = [];
+    const blockAt = async (hostId) => {
+      const r = await block({ hostId, kind: 'date', date: D, start: T, end: '11:15' });
+      assert.strictEqual(r.status, 201, JSON.stringify(r.body));
+      ids.push(r.body.data.blocks.find((x) => x.date === D && x.start === T).id);
+    };
+    const who = async () => slotHost(await dayFeed(D), T);
+    try {
+      assert.strictEqual(await who(), order[0], '1. first host available → Anil');
+      await blockAt(order[0]);
+      assert.strictEqual(await who(), order[1], '2. Anil blocked → Priya');
+      assert.strictEqual(slotHost(await dayFeed(D), '11:15'), order[0], '6. only the blocked slot: Anil at 11:15');
+      await blockAt(order[1]);
+      assert.strictEqual(await who(), order[2], '3. Anil and Priya blocked → Ravi');
+      await blockAt(order[2]);
+      assert.strictEqual(await who(), order[3], '4. three blocked → Amit');
+      const b = await book(slotOn(D, T), { host_id: order[0] });
+      assert.strictEqual(b.status, 201, JSON.stringify(b.body));
+      assert.strictEqual(String(b.body.data.hostId), order[3], '12. the booking saves the selected host');
+      assert.strictEqual(b.body.data.hostName, 'Amit Sharma');
+      assert.strictEqual(b.body.host.name, 'Amit Sharma');
+      assert.strictEqual((await dayFeed(D)).slots.find((x) => x.time === T).booked, true, 'Amit booked, the rest blocked → shown booked (disabled)');
+      assert.strictEqual((await book(slotOn(D, T))).status, 409, 'refused: Amit booked, the rest blocked');
+      await blockAt(order[3]);
+      assert.strictEqual((await book(slotOn(D, T))).status, 400, 'still refused with everyone blocked');
+      assert.ok(!(await dayFeed(D)).slots.some((x) => x.time === T), '5. all blocked → not shown');
+      assert.ok((await openIn(D)).includes(D), 'the rest of the date stays open');
+      // 9. Anil unblocked → he is first again (Amit's booking stays his).
+      await unblock(ids[0]);
+      assert.strictEqual(await who(), order[0]);
+      assert.strictEqual(String((await book(slotOn(D, T))).body.data.hostId), order[0]);
+      assert.strictEqual(String((await Meeting.findById(b.body.data._id).lean()).hostId), order[3], 'existing booking untouched');
+      // 7/8. A whole-day block on a date: every time that day goes to the next host.
+      const D2 = plusDays(D, 7);
+      await block({ hostId: order[0], kind: 'date', date: D2, allDay: true });
+      const feed2 = await dayFeed(D2);
+      assert.ok(freeOf(feed2).every((x) => x.hostId !== order[0]));
+      assert.strictEqual(feed2.host.id, order[1], 'the card shows Priya, next in sort order');
+      assert.strictEqual(slotHost(await dayFeed(plusDays(D2, 7)), T), order[0], 'the following week Anil is back');
+      // 10. Sort order decides: Ravi moved ahead of Priya → Ravi is next.
+      await BookingHost.updateOne({ _id: rid }, { $set: { sortOrder: 1 } });
+      await BookingHost.updateOne({ _id: hid }, { $set: { sortOrder: 2 } });
+      assert.strictEqual(slotHost(await dayFeed(D2), T), rid);
+    } finally {
+      await BookingHost.updateOne({ _id: hid }, { $set: { sortOrder: 1 } });
+      await BookingHost.updateOne({ _id: rid }, { $set: { sortOrder: 2 } });
+      await call('PUT', `/admin/api/booking-hosts/${hid}/status`, { active: true });
     }
   });
 

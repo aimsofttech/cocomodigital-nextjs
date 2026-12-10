@@ -310,12 +310,13 @@ const getAvailabilityConfig = async (key = DEFAULT_AVAILABILITY_KEY) => {
  * list, the booking gate, the WhatsApp intake and the admin reschedule picker
  * all read it).
  *
- * Block Host (Host Unavailability, models/HostUnavailability.js) is NOT
- * applied: it is an independent module with its own data and never hides,
- * disables or refuses a time configured here. Blocked dates and
- * date-specific hours stored on the availability document from before are
- * kept in the database untouched but are not applied either (the Booking
- * Availability page no longer shows or edits them).
+ * Block Host (Host Unavailability, models/HostUnavailability.js) is applied on
+ * top of this, per host, by services/bookingPlanner.js and the booking gate in
+ * services/leadIntake.js: a blocked host can't take the blocked times and the
+ * next available host does. The admin reschedule picker does not apply
+ * blocks. Blocked dates and date-specific hours stored on the availability
+ * document from before are kept in the database untouched but are not
+ * applied (the Booking Availability page no longer shows or edits them).
  */
 const getBookingRules = async (key = DEFAULT_AVAILABILITY_KEY) => {
   const config = await getAvailabilityConfig(key);

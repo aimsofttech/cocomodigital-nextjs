@@ -82,11 +82,11 @@ const createContactEnquiry = async ({ name, email, phone, subject, message, sour
  * through, whoever the caller is:
  *
  *   1. for each host who may take the time — the time's assigned host from
- *      the admin's Booking Hosts schedule first, then cover (day host,
- *      everyday host, the founder; services/bookingPlanner.js):
+ *      the admin's Booking Hosts schedule first, then every host in sort
+ *      order (services/bookingPlanner.js):
  *      a. their own gate — Booking Availability: closed day, off-grid
- *         time, past / inside minimum notice (Block Host is not applied);
- *         refused → try the next host
+ *         time, past / inside minimum notice — and Block Host: blocked at
+ *         that time; refused → try the next host
  *      b. is the slot already held with them, pending or confirmed? → next
  *      c. Meeting.create with status 'pending' — never anything else here
  *      d. duplicate-key on the slot_hold index (another caller took that
@@ -133,13 +133,14 @@ const createMeetingRequest = async ({
 }) => {
   const instant = new Date(startUtc);
   let candidates;
-  if (chosenHost) {
-    candidates = [chosenHost];
-  } else if (Number.isNaN(instant.getTime())) {
-    candidates = [await getDefaultHost()];
+  let isBlocked = async () => false;
+  if (Number.isNaN(instant.getTime())) {
+    candidates = [chosenHost || await getDefaultHost()];
   } else {
     // Required lazily: bookingPlanner → bookingHosts → (this module's deps).
-    ({ candidates } = await require('./bookingPlanner').bookingCandidatesAt(instant));
+    const planned = await require('./bookingPlanner').bookingCandidatesAt(instant);
+    candidates = chosenHost ? [chosenHost] : planned.candidates;
+    ({ isBlocked } = planned);
   }
 
   /* Enforce the admin's availability server-side, host by host, assigned host
@@ -147,8 +148,9 @@ const createMeetingRequest = async ({
      are reachable directly, so the UI's rule cannot be the only one. Each
      check runs on the UTC instant, not on the wall-clock fields, so a caller
      cannot side-step it by stating a timezone they aren't in. A host whose
-     Booking Availability doesn't offer the time is skipped; one who is
-     already booked is skipped too; the first one left gets the booking. */
+     Booking Availability doesn't offer the time, or who is blocked then in
+     Block Host, is skipped; one who is already booked is skipped too; the
+     first one left gets the booking. */
   let doc;
   let host;
   let sawTaken = false;
@@ -157,6 +159,8 @@ const createMeetingRequest = async ({
   for (const candidate of candidates) {
     const check = await validateBookingInstant(startUtc, { availabilityKey: availabilityKeyFor(candidate) });
     if (!check.ok) { refusal = refusal || check.message; continue; }
+    // Blocked in Block Host at that time → never this host.
+    if (await isBlocked(candidate)) continue;
 
     // Namespaced per host, so only THIS host's meetings can make the slot taken.
     const slot_key = hostSlotKey(candidate, startUtc);

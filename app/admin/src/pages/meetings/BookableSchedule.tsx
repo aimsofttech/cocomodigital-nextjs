@@ -245,7 +245,7 @@ export default function BookableSchedule({
             <h3 className="text-sm font-semibold text-gray-800 mb-1">Next 14 days</h3>
             <p className="text-xs text-gray-500 mb-3">
               Who the website books on each day. A crossed-out
-              name has no free time that day, so the default host takes it. Time-slot rules for the day are listed
+              name has no free time that day (hours, Block Host or bookings), so the next host in sort order takes it. Time-slot rules for the day are listed
               under it and take those times.
             </p>
             <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">

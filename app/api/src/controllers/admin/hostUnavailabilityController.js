@@ -9,11 +9,12 @@
  *   PUT    /admin/api/host-unavailability/:id       change one
  *   DELETE /admin/api/host-unavailability/:id       remove one
  *
- * Every change is saved on its own. Blocks are independent of booking: they
- * never hide, disable or refuse a time on the website, the booking gate or
- * the reschedule picker — Booking Availability alone decides that
- * (utils/bookingWindow.js → getBookingRules). Bookings already inside a block
- * are kept; the response counts them.
+ * Every change is saved on its own and applies to the website at once: a
+ * blocked host can't be booked for the blocked times, and the next available
+ * host in sort order takes them (services/bookingPlanner.js; the booking gate
+ * in services/leadIntake.js checks again). The admin reschedule picker does
+ * not apply blocks. Bookings already inside a block are kept; the response
+ * counts them.
  */
 const mongoose = require('mongoose');
 const HostUnavailability = require('../../models/HostUnavailability');

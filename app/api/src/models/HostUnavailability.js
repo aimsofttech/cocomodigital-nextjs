@@ -12,10 +12,11 @@ const mongoose = require('mongoose');
  *                  whole day or a time range.
  *
  * Times are "HH:mm" on the 15-minute grid in the host's own schedule
- * timezone; `end` is exclusive and may be "24:00". Blocks are independent of
- * booking: they never hide, disable or refuse a booking time (Booking
- * Availability alone decides that) and never change host assignment.
- * Existing bookings inside a block are never changed or deleted.
+ * timezone; `end` is exclusive and may be "24:00". A blocked host can't be
+ * booked for the blocked times only: the website shows and books the next
+ * available host in sort order instead, and a time no host is available for
+ * can't be booked (services/bookingPlanner.js). Existing bookings inside a
+ * block are never changed or deleted.
  */
 const hostUnavailabilitySchema = new mongoose.Schema(
   {

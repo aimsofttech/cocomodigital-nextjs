@@ -101,13 +101,13 @@ const host = async (req, res) => {
  *
  * Date and month modes follow the admin's Booking Hosts schedule
  * (services/bookingPlanner.js): each time goes to its assigned host (time-slot
- * rule → date → month → weekday → everyday host → the founder), with the day
- * host, the everyday host and the founder as cover when the assigned host
- * can't take it. A time is offered while ANY of them has it open, and free
- * while ANY of them is also unbooked then. Day mode names, per slot, who
- * takes it (`hostId`, resolved in `hosts`), so the page shows the right host
- * for the time picked. Block Host entries are not applied
- * (utils/bookingWindow.js → getBookingRules). A `host` parameter is ignored
+ * rule → date → month → weekday → everyday host → the founder): the assigned
+ * host first, then every host in sort order when the assigned host can't
+ * take it (outside their hours, blocked in Block Host, or booked). A time is
+ * offered while ANY of them has it open and isn't blocked, and free while ANY
+ * of them is also unbooked then. Day mode names, per slot, who takes it
+ * (`hostId`, resolved in `hosts`), so the page shows the right host for the
+ * time picked. A `host` parameter is ignored
  * there — visitors don't choose. The legacy range mode still reads `host`
  * (default: the founder).
  */
@@ -216,7 +216,7 @@ const freeConsultation = async (req, res) => {
   /* The host the page showed for the chosen time. Optional, and it does not
      decide who is assigned: the server works the host out again from the
      admin's Booking Hosts schedule — the time's assigned host, else the
-     first free cover (services/bookingPlanner.js) — so the page can never
+     first available host in sort order (services/bookingPlanner.js) — so the page can never
      pick the host. A host booked a moment ago never sends the visitor back to
      pick again while another host can take the call; the response names the
      host actually booked. A host that doesn't exist is refused. */
@@ -252,7 +252,7 @@ const freeConsultation = async (req, res) => {
        or state a timezone they aren't in, and the instant they actually asked
        for is still the one measured against the studio's schedule. */
     /* Visitors don't choose who takes the call: the booking goes to the
-       time's assigned host, else the first free cover. A `host` the page
+       time's assigned host, else the first available host in sort order. A `host` the page
        sends is only checked to be real, so a garbled request fails cleanly.
        It does not change who is assigned. */
     if (hostRef !== undefined && hostRef !== null && String(hostRef).trim()) {

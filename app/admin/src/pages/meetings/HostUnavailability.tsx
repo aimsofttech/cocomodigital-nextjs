@@ -23,10 +23,11 @@ import toast from 'react-hot-toast';
  *
  * A separate module from Booking Availability (a host's weekly days and
  * slots): its own data and API (/admin/api/host-unavailability), so saving
- * one never changes the other. Each change is saved straight away. Blocks
- * are a record only: they never hide, disable or refuse a booking time —
- * Booking Availability alone decides what visitors can book — and bookings
- * already inside a block are kept.
+ * one never changes the other. Each change is saved straight away and applies
+ * to the website at once: the host can't be booked for the blocked times, and
+ * the next available host in sort order (Booking Hosts → Order) takes them; a
+ * time no host is free for can't be booked. Bookings already inside a block
+ * are kept.
  *
  * `?host=<id>` picks the host; without it, the default host is shown.
  */
@@ -232,8 +233,8 @@ export default function HostUnavailability() {
         </select>
         {loading && <span className="text-xs text-gray-400">Loading…</span>}
         <span className="text-xs text-gray-500">
-          Record when this host can&apos;t take calls. This list is kept separately and does not change the
-          website: visitors can still book every time set in Booking Availability. Times are {timezone}.
+          When this host can&apos;t take calls. During a blocked time the website shows and books the next
+          available host by sort order instead; if no host is free, that time can&apos;t be booked. Times are {timezone}.
         </span>
         <Link to={`/contact/meeting-availability${hostId ? `?host=${hostId}` : ''}`}
           className="ml-auto text-xs font-semibold text-blue-600 hover:underline">
