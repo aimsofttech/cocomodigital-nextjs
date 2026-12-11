@@ -7,7 +7,7 @@ import {
   type BookingRosterTimeRule,
 } from '@/services/adminApi';
 import {
-  CalendarDaysIcon, ClockIcon, PlusIcon, XMarkIcon,
+  ArrowPathIcon, CalendarDaysIcon, ChevronRightIcon, ClockIcon, EyeIcon, PlusIcon, TrashIcon, XMarkIcon,
 } from '@heroicons/react/24/outline';
 import toast from 'react-hot-toast';
 
@@ -166,12 +166,16 @@ export default function BookableSchedule({
   const dateTimes = times.filter((t) => t.weekday === undefined);
   const weekTimes = times.filter((t) => t.weekday !== undefined);
 
+
+  const fieldCls = 'w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm transition '
+    + 'focus:border-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-100';
+
   const hostSelect = (value: string, onChange: (v: string) => void, emptyLabel: string, id?: string) => (
     <select
       id={id}
       value={value}
       onChange={(e) => onChange(e.target.value)}
-      className="text-sm border border-gray-200 rounded-lg px-2 py-1.5 w-full"
+      className={fieldCls}
     >
       <option value="">{emptyLabel}</option>
       {hosts.map((h) => (
@@ -180,103 +184,166 @@ export default function BookableSchedule({
     </select>
   );
 
+  const sectionHead = (icon: JSX.Element, tone: string, title: string, text: string, extra?: JSX.Element) => (
+    <div className="flex flex-wrap items-start gap-3 mb-4">
+      <div className={`flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg ${tone}`}>{icon}</div>
+      <div className="min-w-0 flex-1">
+        <h3 className="text-sm font-semibold text-gray-900">{title}</h3>
+        <p className="mt-0.5 text-xs leading-relaxed text-gray-500">{text}</p>
+      </div>
+      {extra}
+    </div>
+  );
+
   return (
-    <div className="card p-0 mt-6">
-      <div className="px-5 py-4 border-b border-gray-100 flex flex-wrap items-center gap-3">
-        <CalendarDaysIcon className="w-5 h-5 text-gray-400" />
-        <div className="min-w-0 flex-1">
-          <h2 className="font-semibold text-gray-900">Bookable schedule — who takes calls on which day and time</h2>
+    <div className="mt-8 overflow-hidden rounded-xl border border-gray-100 bg-white shadow-sm">
+      <div className="flex flex-wrap items-center gap-3 border-b border-gray-100 px-5 py-4">
+        <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-gradient-to-br from-blue-500 to-indigo-600 text-white shadow-sm">
+          <CalendarDaysIcon className="h-5 w-5" />
         </div>
-        {saving && <span className="text-xs text-gray-500" role="status">Saving…</span>}
+        <div className="min-w-0 flex-1">
+          <h2 className="font-semibold text-gray-900">Bookable schedule</h2>
+          <p className="text-xs text-gray-500">Who takes calls on which day and time</p>
+        </div>
+        {saving && (
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-3 py-1 text-xs font-medium text-blue-700" role="status">
+            <span className="h-3 w-3 animate-spin rounded-full border-2 border-blue-300 border-t-transparent" /> Saving…
+          </span>
+        )}
       </div>
 
       {loading ? (
-        <p className="px-5 py-6 text-sm text-gray-400">Loading…</p>
+        <div className="flex items-center gap-2 px-5 py-10 text-sm text-gray-400">
+          <span className="h-4 w-4 animate-spin rounded-full border-2 border-gray-300 border-t-transparent" /> Loading…
+        </div>
       ) : (
-        <div className="p-5 space-y-6">
-          {/* ── Time-slot-wise (exact dates) ── */}
-          <section>
-            <h3 className="text-sm font-semibold text-gray-800 mb-1 inline-flex items-center gap-1.5">
-              <ClockIcon className="w-4 h-4 text-gray-400" /> Specific time slots
-            </h3>
-            <p className="text-xs text-gray-500 mb-3">
-              A host for a time on one exact date. Beats the Every week rules and the everyday host for that time only.
-            </p>
-            <TimeRuleEditor kind="date" busy={saving} today={today} hostSelect={hostSelect} nameOf={nameOf}
-              rules={dateTimes} onAdd={addTime} onRemove={removeTime} />
-            {pastTimes.length > 0 && (
-              <button type="button" className="text-xs text-blue-600 hover:underline mt-2"
-                disabled={saving}
-                onClick={() => persist({ times: times.filter((x) => !x.date || x.date >= today) }, 'Past time slots cleared')}>
-                Clear past time slots ({pastTimes.length})
-              </button>
-            )}
-          </section>
+        <>
+          {/* ── Which rule wins ── */}
+          <div className="flex flex-wrap items-center gap-2 border-b border-gray-100 bg-gray-50/70 px-5 py-3 text-xs">
+            <span className="font-semibold text-gray-500">Which rule wins:</span>
+            <span className="rounded-full bg-purple-100 px-2.5 py-0.5 font-medium text-purple-800">Specific time slot</span>
+            <ChevronRightIcon className="h-3.5 w-3.5 text-gray-400" />
+            <span className="rounded-full bg-green-100 px-2.5 py-0.5 font-medium text-green-800">Every week</span>
+            <ChevronRightIcon className="h-3.5 w-3.5 text-gray-400" />
+            <span className="rounded-full bg-yellow-100 px-2.5 py-0.5 font-medium text-yellow-800">Everyday host ({fallbackName})</span>
+          </div>
 
-          {/* ── Week-wise ── */}
-          <section>
-            <h3 className="text-sm font-semibold text-gray-800 mb-1">Every week</h3>
-            <p className="text-xs text-gray-500 mb-3">
-              A host for a time on a weekday, every week. Beats the everyday host for that time only; a
-              specific time slot on that date beats it.
-            </p>
-            <TimeRuleEditor kind="weekly" busy={saving} today={today} hostSelect={hostSelect} nameOf={nameOf}
-              rules={weekTimes} onAdd={addTime} onRemove={removeTime} />
-            <p className="text-xs font-medium text-gray-600 mt-4 mb-2">Whole day, every week</p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-3">
-              {weekly.map((w) => (
-                <div key={w.weekday}>
-                  <label className="text-xs font-medium text-gray-600" htmlFor={`wk-${w.weekday}`}>
-                    {DAY_NAMES[w.weekday]}
-                  </label>
-                  {hostSelect(
-                    w.hostId,
-                    (v) => { setWeekday(w.weekday, v); },
-                    `No rule (${fallbackName})`,
-                    `wk-${w.weekday}`,
-                  )}
-                </div>
-              ))}
-            </div>
-          </section>
+          <div className="divide-y divide-gray-100">
+            {/* ── Time-slot-wise (exact dates) ── */}
+            <section className="p-5">
+              {sectionHead(
+                <ClockIcon className="h-5 w-5" />, 'bg-purple-50 text-purple-600', 'Specific time slots',
+                'A host for a time on one exact date. Beats the Every week rules and the everyday host for that time only.',
+                pastTimes.length > 0 ? (
+                  <button type="button"
+                    className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-gray-600 transition hover:bg-gray-50 disabled:opacity-50"
+                    disabled={saving}
+                    onClick={() => persist({ times: times.filter((x) => !x.date || x.date >= today) }, 'Past time slots cleared')}>
+                    <TrashIcon className="h-3.5 w-3.5" /> Clear past time slots ({pastTimes.length})
+                  </button>
+                ) : undefined,
+              )}
+              <TimeRuleEditor kind="date" busy={saving} today={today} hostSelect={hostSelect} nameOf={nameOf}
+                rules={dateTimes} onAdd={addTime} onRemove={removeTime} />
+            </section>
 
-          {/* ── Preview ── */}
-          <section>
-            <h3 className="text-sm font-semibold text-gray-800 mb-1">Next 14 days</h3>
-            <p className="text-xs text-gray-500 mb-3">
-              Who the website books on each day. A crossed-out
-              name has no free time that day (hours, Block Host or bookings), so the next host in sort order takes it. Time-slot rules for the day are listed
-              under it and take those times.
-            </p>
-            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
-              {preview.map((p) => (
-                <div key={p.date} className="rounded-lg border border-gray-200 px-3 py-2">
-                  <p className="text-xs text-gray-500">{fmtDate(p.date)}</p>
-                  <p className={`text-sm font-semibold truncate ${p.fallback ? 'text-gray-400 line-through' : 'text-gray-900'}`}>
-                    {p.hostName}
-                  </p>
-                  {p.fallback && (
-                    <p className="text-xs text-amber-700 truncate" title={`${p.hostName} has no free time this day, so ${p.takenByName} takes it`}>
-                      No free time → <strong>{p.takenByName}</strong>
-                    </p>
-                  )}
-                  {!p.open && (
-                    <p className="text-xs text-red-600">No free slots left</p>
-                  )}
-                  <span className={`inline-block mt-1 text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded ${SOURCE_STYLE[p.source]}`}>
-                    {SOURCE_LABEL[p.source]}
-                  </span>
-                  {(p.times || []).map((t) => (
-                    <p key={`${t.scope}@${t.from}`} className="text-[11px] text-amber-800 truncate mt-0.5"
-                      title={`${fmtTime(t.from)}–${fmtTime(t.to)}: ${t.hostName}`}>
-                      <ClockIcon className="w-3 h-3 inline -mt-0.5" /> {fmtTime(t.from)}–{fmtTime(t.to)} {t.hostName}
-                    </p>
+            {/* ── Week-wise ── */}
+            <section className="p-5">
+              {sectionHead(
+                <ArrowPathIcon className="h-5 w-5" />, 'bg-green-50 text-green-600', 'Every week',
+                'A host for a time on a weekday, every week. Beats the everyday host for that time only; a specific time slot on that date beats it.',
+              )}
+              <TimeRuleEditor kind="weekly" busy={saving} today={today} hostSelect={hostSelect} nameOf={nameOf}
+                rules={weekTimes} onAdd={addTime} onRemove={removeTime} />
+
+              <div className="mt-6">
+                <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-gray-500">Whole day, every week</p>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
+                  {weekly.map((w) => (
+                    <div key={w.weekday}
+                      className={`rounded-xl border p-3 transition ${w.hostId ? 'border-green-200 bg-green-50/60' : 'border-gray-200 bg-white'}`}>
+                      <label className="mb-2 flex items-center justify-between text-xs font-semibold text-gray-700" htmlFor={`wk-${w.weekday}`}>
+                        {DAY_NAMES[w.weekday]}
+                        <span className={`h-2 w-2 rounded-full ${w.hostId ? 'bg-green-500' : 'bg-gray-300'}`} />
+                      </label>
+                      {hostSelect(
+                        w.hostId,
+                        (v) => { setWeekday(w.weekday, v); },
+                        `No rule (${fallbackName})`,
+                        `wk-${w.weekday}`,
+                      )}
+                    </div>
                   ))}
                 </div>
-              ))}
-            </div>
-          </section>
-        </div>
+              </div>
+            </section>
+
+            {/* ── Preview ── */}
+            <section className="p-5">
+              {sectionHead(
+                <EyeIcon className="h-5 w-5" />, 'bg-blue-50 text-blue-600', 'Next 14 days',
+                'Who the website books on each day. A crossed-out name has no free time that day (hours, Block Host or bookings), so the next host in sort order takes it. Time-slot rules for the day are listed under it and take those times.',
+              )}
+              <div className="mb-3 flex flex-wrap gap-1.5">
+                {(Object.keys(SOURCE_LABEL) as BookingRosterPreviewDay['source'][]).map((s) => (
+                  <span key={s} className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${SOURCE_STYLE[s]}`}>
+                    {SOURCE_LABEL[s]}
+                  </span>
+                ))}
+              </div>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
+                {preview.map((p) => {
+                  const [y, m, d] = p.date.split('-').map(Number);
+                  const dt = new Date(Date.UTC(y, m - 1, d));
+                  const isToday = p.date === today;
+                  return (
+                    <div key={p.date} title={fmtDate(p.date)}
+                      className={`flex flex-col rounded-xl border p-3 transition hover:shadow-sm ${
+                        isToday ? 'border-blue-300 bg-blue-50/50 ring-1 ring-blue-200' : 'border-gray-200 bg-white'}`}>
+                      <div className="mb-2 flex items-baseline justify-between">
+                        <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">
+                          {dt.toLocaleDateString(undefined, { weekday: 'short', timeZone: 'UTC' })}
+                        </span>
+                        {isToday && <span className="text-[10px] font-bold uppercase text-blue-600">Today</span>}
+                      </div>
+                      <p className="text-2xl font-bold leading-none text-gray-900">
+                        {d}
+                        <span className="ml-1 text-xs font-medium text-gray-400">
+                          {dt.toLocaleDateString(undefined, { month: 'short', timeZone: 'UTC' })}
+                        </span>
+                      </p>
+                      <p className={`mt-2 truncate text-sm font-semibold ${p.fallback ? 'text-gray-400 line-through' : 'text-gray-900'}`}>
+                        {p.hostName}
+                      </p>
+                      {p.fallback && (
+                        <p className="truncate text-xs text-amber-700" title={`${p.hostName} has no free time this day, so ${p.takenByName} takes it`}>
+                          No free time → <strong>{p.takenByName}</strong>
+                        </p>
+                      )}
+                      {!p.open && (
+                        <p className="text-xs font-medium text-red-600">No free slots left</p>
+                      )}
+                      <span className={`mt-2 self-start rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${SOURCE_STYLE[p.source]}`}>
+                        {SOURCE_LABEL[p.source]}
+                      </span>
+                      {(p.times || []).length > 0 && (
+                        <div className="mt-2 space-y-1 border-t border-gray-100 pt-2">
+                          {(p.times || []).map((t) => (
+                            <p key={`${t.scope}@${t.from}`} className="flex items-center gap-1 truncate text-[11px] text-amber-800"
+                              title={`${fmtTime(t.from)}–${fmtTime(t.to)}: ${t.hostName}`}>
+                              <ClockIcon className="h-3 w-3 flex-shrink-0" />
+                              <span className="truncate">{fmtTime(t.from)}–{fmtTime(t.to)} {t.hostName}</span>
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          </div>
+        </>
       )}
     </div>
   );
@@ -316,68 +383,79 @@ function TimeRuleEditor({
     if (await onAdd(rule)) { setFrom(''); setTo(''); }
   };
 
+  const fieldCls = 'w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm transition '
+    + 'focus:border-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-100';
+  const labelCls = 'mb-1.5 block text-xs font-semibold text-gray-600';
+
   return (
     <>
-      <div className="flex flex-wrap items-end gap-2 mb-3">
+      <div className="grid grid-cols-1 items-end gap-3 rounded-xl border border-gray-100 bg-gray-50/70 p-4 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.6fr)_auto]">
         {kind === 'date' ? (
           <div>
-            <label className="text-xs font-medium text-gray-600 block" htmlFor={id('date')}>Date</label>
-            <input id={id('date')} type="date" className="form-input" value={date} min={today}
+            <label className={labelCls} htmlFor={id('date')}>Date</label>
+            <input id={id('date')} type="date" className={fieldCls} value={date} min={today}
               onChange={(e) => setDate(e.target.value)} />
           </div>
         ) : (
           <div>
-            <label className="text-xs font-medium text-gray-600 block" htmlFor={id('weekday')}>Weekday</label>
+            <label className={labelCls} htmlFor={id('weekday')}>Weekday</label>
             <select id={id('weekday')} value={weekday} onChange={(e) => setWeekday(e.target.value)}
-              className="text-sm border border-gray-200 rounded-lg px-2 py-1.5">
+              className={fieldCls}>
               <option value="">Choose…</option>
               {WEEK.map((wd) => <option key={wd} value={wd}>Every {DAY_NAMES[wd]}</option>)}
             </select>
           </div>
         )}
         <div>
-          <label className="text-xs font-medium text-gray-600 block" htmlFor={id('from')}>From</label>
+          <label className={labelCls} htmlFor={id('from')}>From</label>
           <select id={id('from')} value={from} onChange={(e) => setFrom(e.target.value)}
-            className="text-sm border border-gray-200 rounded-lg px-2 py-1.5">
+            className={fieldCls}>
             <option value="">Start…</option>
             {QUARTERS.map((q) => <option key={q} value={q}>{fmtTime(q)}</option>)}
           </select>
         </div>
         <div>
-          <label className="text-xs font-medium text-gray-600 block" htmlFor={id('to')}>To</label>
+          <label className={labelCls} htmlFor={id('to')}>To</label>
           <select id={id('to')} value={to} onChange={(e) => setTo(e.target.value)}
-            className="text-sm border border-gray-200 rounded-lg px-2 py-1.5">
+            className={fieldCls}>
             <option value="">End…</option>
             {[...QUARTERS.slice(1), '24:00'].filter((q) => !from || q > from)
               .map((q) => <option key={q} value={q}>{fmtTime(q)}</option>)}
           </select>
         </div>
-        <div className="min-w-[14rem]">
-          <label className="text-xs font-medium text-gray-600 block" htmlFor={id('host')}>Host</label>
+        <div>
+          <label className={labelCls} htmlFor={id('host')}>Host</label>
           {hostSelect(hostId, setHostId, 'Choose a host…', id('host'))}
         </div>
-        <button type="button" onClick={add} disabled={busy} className="btn-secondary inline-flex items-center gap-1.5 disabled:opacity-50">
-          <PlusIcon className="w-4 h-4" /> {busy ? 'Saving…' : 'Add time slot'}
+        <button type="button" onClick={add} disabled={busy}
+          className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50">
+          <PlusIcon className="h-4 w-4" strokeWidth={2.5} /> {busy ? 'Saving…' : 'Add time slot'}
         </button>
       </div>
       {rules.length ? (
-        <ul className="flex flex-wrap gap-2 max-h-48 overflow-y-auto">
+        <ul className="mt-3 flex max-h-48 flex-wrap gap-2 overflow-y-auto">
           {rules.map((t) => {
             const past = Boolean(t.date && t.date < today);
             const label = `${scopeLabel(t)}, ${fmtTime(t.from)}–${fmtTime(t.to)}`;
             return (
-              <li key={`${scopeOf(t)}@${t.from}`} className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-sm ${past ? 'border-gray-200 text-gray-400' : 'border-amber-200 bg-amber-50 text-amber-900'}`}>
-                <span><strong>{label}</strong> — {nameOf(t.hostId)}</span>
+              <li key={`${scopeOf(t)}@${t.from}`}
+                className={`inline-flex items-center gap-2 rounded-lg border py-1.5 pl-3 pr-1.5 text-sm ${
+                  past ? 'border-gray-200 bg-gray-50 text-gray-400' : 'border-amber-200 bg-amber-50 text-amber-900'}`}>
+                <ClockIcon className="h-4 w-4 flex-shrink-0 opacity-70" />
+                <span><strong className="font-semibold">{label}</strong> <span className="opacity-60">·</span> {nameOf(t.hostId)}</span>
+                {past && <span className="rounded bg-gray-200 px-1.5 text-[10px] font-semibold uppercase text-gray-500">Past</span>}
                 <button type="button" aria-label={`Remove ${label}`} onClick={() => onRemove(t)} disabled={busy}
-                  className="text-gray-400 hover:text-red-600 disabled:opacity-40">
-                  <XMarkIcon className="w-4 h-4" />
+                  className="rounded-md p-1 text-gray-400 transition hover:bg-red-100 hover:text-red-600 disabled:opacity-40">
+                  <XMarkIcon className="h-4 w-4" />
                 </button>
               </li>
             );
           })}
         </ul>
       ) : (
-        <p className="text-xs text-gray-400">No time slots yet.</p>
+        <p className="mt-3 flex items-center gap-1.5 text-xs text-gray-400">
+          <ClockIcon className="h-3.5 w-3.5" /> No time slots yet.
+        </p>
       )}
     </>
   );

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   bookingHostApi,
@@ -12,7 +12,8 @@ import PageHeader from '@/components/ui/PageHeader';
 import ContentLoader from '@/components/ui/ContentLoader';
 import Tooltip from '@/components/ui/Tooltip';
 import {
-  CalendarDaysIcon, CheckIcon, NoSymbolIcon, PencilSquareIcon, PlusIcon, UserIcon, XMarkIcon,
+  ArrowPathIcon, ArrowRightIcon, CalendarDaysIcon, CalendarIcon, CheckIcon, ClockIcon, GlobeAltIcon,
+  InformationCircleIcon, NoSymbolIcon, PencilSquareIcon, PlusIcon, TrashIcon, UserIcon,
 } from '@heroicons/react/24/outline';
 import toast from 'react-hot-toast';
 
@@ -184,34 +185,91 @@ export default function HostUnavailability() {
 
   const switchHost = (id: string) => setSearchParams(id ? { host: id } : {});
 
+
   if (loading && !hostId) return <ContentLoader />;
 
-  const row = (b: HostBlock, label: string, isPast = false) => (
-    <li key={b.id} className={`flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm ${isPast ? 'text-gray-400' : ''} ${editingId === b.id ? 'bg-amber-50' : ''}`}>
-      <span className={`font-semibold ${isPast ? '' : 'text-gray-900'}`}>{label}</span>
-      <span className={isPast ? '' : 'text-red-700'}>{timeLabel(b)}</span>
-      {b.note && <span className="text-xs text-gray-500">· {b.note}</span>}
-      {isPast && <span className="text-xs">· past</span>}
-      <span className="ml-auto flex items-center gap-1">
-        {!isPast && (
-          <Tooltip content="Edit">
-            <button type="button" onClick={() => startEdit(b)} disabled={busy} aria-label="Edit"
-              className="p-1 rounded hover:bg-gray-100 text-gray-500 hover:text-gray-800">
-              <PencilSquareIcon className="w-4 h-4" />
+  const initials = (hostName || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+  const upcomingCount = dated.length - past.length;
+
+  const row = (b: HostBlock, label: string, isPast = false) => {
+    const isEditing = editingId === b.id;
+    const allDay = timeLabel(b) === 'All day';
+    let tileTop = '';
+    let tileBottom = '';
+    if (b.kind === 'weekly') {
+      tileTop = 'Every';
+      tileBottom = WEEKDAYS[b.weekday ?? 0].slice(0, 3);
+    } else if (b.date) {
+      const [y, m, d] = b.date.split('-').map(Number);
+      const dt = new Date(Date.UTC(y, m - 1, d));
+      tileTop = dt.toLocaleDateString('en-GB', { month: 'short', timeZone: 'UTC' });
+      tileBottom = String(d);
+    }
+    return (
+      <li key={b.id}
+        className={`group flex items-center gap-4 rounded-xl border px-4 py-3 transition-colors ${
+          isEditing ? 'border-amber-300 bg-amber-50 ring-2 ring-amber-100'
+            : isPast ? 'border-gray-100 bg-gray-50/60'
+              : 'border-gray-200 bg-white hover:border-gray-300 hover:shadow-sm'}`}>
+        <div className={`flex h-12 w-12 flex-shrink-0 flex-col items-center justify-center rounded-lg leading-none ${
+          isPast ? 'bg-gray-100 text-gray-400' : b.kind === 'weekly' ? 'bg-indigo-50 text-indigo-700' : 'bg-red-50 text-red-700'}`}>
+          <span className="text-[10px] font-semibold uppercase tracking-wide">{tileTop}</span>
+          <span className={`mt-1 font-bold ${b.kind === 'weekly' ? 'text-sm' : 'text-lg'}`}>{tileBottom}</span>
+        </div>
+
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className={`text-sm font-semibold ${isPast ? 'text-gray-400' : 'text-gray-900'}`}>{label}</span>
+            {isPast && (
+              <span className="rounded-full bg-gray-200 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-gray-500">Past</span>
+            )}
+            {isEditing && (
+              <span className="rounded-full bg-amber-200 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-800">Editing</span>
+            )}
+          </div>
+          <div className="mt-1 flex flex-wrap items-center gap-2">
+            <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${
+              isPast ? 'bg-gray-100 text-gray-400' : allDay ? 'bg-red-100 text-red-700' : 'bg-orange-50 text-orange-700'}`}>
+              <ClockIcon className="h-3.5 w-3.5" />
+              {timeLabel(b)}
+            </span>
+            {b.note && (
+              <span className={`truncate text-xs ${isPast ? 'text-gray-400' : 'text-gray-500'}`} title={b.note}>{b.note}</span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-shrink-0 items-center gap-1">
+          {!isPast && (
+            <Tooltip content="Edit">
+              <button type="button" onClick={() => startEdit(b)} disabled={busy} aria-label="Edit"
+                className="rounded-lg p-2 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-800 disabled:opacity-50">
+                <PencilSquareIcon className="h-4 w-4" />
+              </button>
+            </Tooltip>
+          )}
+          <Tooltip content="Remove — the host is available again">
+            <button type="button" onClick={() => remove([b.id])} disabled={busy} aria-label="Remove"
+              className="rounded-lg p-2 text-gray-400 transition-colors hover:bg-red-50 hover:text-red-600 disabled:opacity-50">
+              <TrashIcon className="h-4 w-4" />
             </button>
           </Tooltip>
-        )}
-        <Tooltip content="Remove — the host is available again">
-          <button type="button" onClick={() => remove([b.id])} disabled={busy} aria-label="Remove"
-            className="p-1 rounded hover:bg-red-50 text-gray-500 hover:text-red-700">
-            <XMarkIcon className="w-4 h-4" />
-          </button>
-        </Tooltip>
-      </span>
-    </li>
-  );
+        </div>
+      </li>
+    );
+  };
 
-  const selectCls = 'text-sm border border-gray-200 rounded-lg px-2 py-1.5';
+  const fieldCls = 'w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm transition '
+    + 'focus:border-red-400 focus:outline-none focus:ring-2 focus:ring-red-100 disabled:bg-gray-50';
+  const labelCls = 'mb-1.5 block text-xs font-semibold uppercase tracking-wide text-gray-500';
+
+  const emptyState = (icon: ReactNode, title: string, text: string) => (
+    <div className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-gray-200 px-6 py-10 text-center">
+      <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-gray-100 text-gray-400">{icon}</div>
+      <p className="text-sm font-semibold text-gray-700">{title}</p>
+      <p className="mt-1 max-w-sm text-xs text-gray-500">{text}</p>
+    </div>
+  );
 
   return (
     <div>
@@ -221,135 +279,211 @@ export default function HostUnavailability() {
       />
 
       {/* ── Whose blocks ── */}
-      <div className="card p-4 mb-5 flex flex-wrap items-center gap-3">
-        <UserIcon className="w-5 h-5 text-gray-400 flex-shrink-0" />
-        <label htmlFor="hu-host" className="text-sm text-gray-600">Host</label>
-        <select id="hu-host" value={hostId} onChange={(e) => switchHost(e.target.value)} disabled={busy}
-          className={`${selectCls} min-w-[14rem]`}>
-          {!hosts.length && hostId && <option value={hostId}>{hostName}</option>}
-          {hosts.map((h) => (
-            <option key={h._id} value={h._id}>{h.name}{h.isDefault ? ' (default)' : ''}</option>
-          ))}
-        </select>
-        {loading && <span className="text-xs text-gray-400">Loading…</span>}
-        <span className="text-xs text-gray-500">
-          When this host can&apos;t take calls. During a blocked time the website shows and books the next
-          available host by sort order instead; if no host is free, that time can&apos;t be booked. Times are {timezone}.
-        </span>
-        <Link to={`/contact/meeting-availability${hostId ? `?host=${hostId}` : ''}`}
-          className="ml-auto text-xs font-semibold text-blue-600 hover:underline">
-          Weekly booking availability →
-        </Link>
-      </div>
+      <div className="mb-6 overflow-hidden rounded-xl border border-gray-100 bg-white shadow-sm">
+        <div className="flex flex-wrap items-center gap-4 p-5">
+          <div className="flex h-12 w-12 flex-shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-red-500 to-rose-600 text-base font-bold text-white shadow-sm">
+            {hostName ? initials : <UserIcon className="h-6 w-6" />}
+          </div>
+          <div className="min-w-[14rem] flex-1">
+            <label htmlFor="hu-host" className={labelCls}>Host</label>
+            <div className="flex flex-wrap items-center gap-3">
+              <select id="hu-host" value={hostId} onChange={(e) => switchHost(e.target.value)} disabled={busy}
+                className={`${fieldCls} max-w-xs font-medium`}>
+                {!hosts.length && hostId && <option value={hostId}>{hostName}</option>}
+                {hosts.map((h) => (
+                  <option key={h._id} value={h._id}>{h.name}{h.isDefault ? ' (default)' : ''}</option>
+                ))}
+              </select>
+              {loading && (
+                <span className="inline-flex items-center gap-1.5 text-xs text-gray-400">
+                  <span className="h-3 w-3 animate-spin rounded-full border-2 border-gray-300 border-t-transparent" /> Loading…
+                </span>
+              )}
+            </div>
+          </div>
 
-      {/* ── Add / edit ── */}
-      <div className="card p-4 mb-5 space-y-3">
-        <div className="flex items-start gap-2">
-          <NoSymbolIcon className="w-5 h-5 text-gray-400 flex-shrink-0 mt-0.5" />
-          <div>
-            <p className="text-sm font-semibold text-gray-900">{editingId ? 'Change this block' : `Make ${hostName || 'this host'} unavailable`}</p>
-            <p className="text-xs text-gray-500 mt-0.5">
-              A whole date, a time range or a single slot on a date (e.g. 10:00–10:15), or a weekday every week.
-              Saved straight away. The end time is not included (2:00–3:00 PM leaves 3:00 PM open).
-              Bookings already in that time are kept.
-            </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700">
+              <CalendarDaysIcon className="h-4 w-4" /> {weekly.length} weekly
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-red-50 px-3 py-1 text-xs font-semibold text-red-700">
+              <NoSymbolIcon className="h-4 w-4" /> {upcomingCount} upcoming
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-gray-100 px-3 py-1 text-xs font-semibold text-gray-600">
+              <GlobeAltIcon className="h-4 w-4" /> {timezone}
+            </span>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border border-gray-200 overflow-hidden text-xs font-semibold">
-            {(['date', 'weekly'] as HostBlockKind[]).map((k) => (
-              <button key={k} type="button" onClick={() => set('kind', k)}
-                className={`px-3 py-1.5 ${form.kind === k ? 'bg-gray-900 text-white' : 'bg-white text-gray-600 hover:bg-gray-50'}`}>
-                {k === 'date' ? 'A date' : 'Every week'}
-              </button>
-            ))}
-          </div>
-
-          {form.kind === 'date' ? (
-            <input type="date" value={form.date} min={today} onChange={(e) => set('date', e.target.value)}
-              aria-label="Date" className={selectCls} />
-          ) : (
-            <select value={form.weekday} onChange={(e) => set('weekday', Number(e.target.value))}
-              aria-label="Weekday" className={selectCls}>
-              {WEEKDAY_ORDER.map((wd) => <option key={wd} value={wd}>Every {WEEKDAYS[wd]}</option>)}
-            </select>
-          )}
-
-          <label className="inline-flex items-center gap-1.5 text-sm text-gray-700">
-            <input type="checkbox" checked={form.allDay} onChange={(e) => set('allDay', e.target.checked)} />
-            All day
-          </label>
-
-          {!form.allDay && (
-            <>
-              <select value={form.start} onChange={(e) => {
-                const start = e.target.value;
-                setForm((f) => ({ ...f, start, end: f.end && f.end > start ? f.end : (ENDS[STARTS.indexOf(start)] || '') }));
-              }} aria-label="From" className={selectCls}>
-                <option value="">From…</option>
-                {STARTS.map((t) => <option key={t} value={t}>{fmt12(t)}</option>)}
-              </select>
-              <span className="text-xs text-gray-500">to</span>
-              <select value={form.end} onChange={(e) => set('end', e.target.value)} aria-label="To" className={selectCls}>
-                <option value="">To…</option>
-                {ENDS.filter((t) => !form.start || t > form.start).map((t) => <option key={t} value={t}>{fmt12(t)}</option>)}
-              </select>
-            </>
-          )}
-
-          <input value={form.note} onChange={(e) => set('note', e.target.value)} maxLength={200}
-            placeholder="Note (optional)" aria-label="Note" className={`${selectCls} w-48`} />
-
-          <button type="button" onClick={submit} disabled={busy || !hostId}
-            className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-red-600 text-white shadow-sm hover:bg-red-700 disabled:opacity-50">
-            {editingId
-              ? <><CheckIcon className="w-3.5 h-3.5" strokeWidth={2.5} /> Save</>
-              : <><PlusIcon className="w-3.5 h-3.5" strokeWidth={2.5} /> Block</>}
-          </button>
-          {editingId && (
-            <button type="button" onClick={reset}
-              className="text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200">
-              Cancel
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* ── Every week ── */}
-      <div className="card p-4 mb-5 space-y-3">
-        <p className="text-sm font-semibold text-gray-900 flex items-center gap-2">
-          <CalendarDaysIcon className="w-5 h-5 text-gray-400" /> Every week
-        </p>
-        {weekly.length === 0 ? (
-          <p className="text-xs text-gray-400">No weekly blocks — {hostName || 'this host'} follows their weekly availability every week.</p>
-        ) : (
-          <ul className="divide-y divide-gray-100 border border-gray-100 rounded-lg">
-            {weekly.map((b) => row(b, `Every ${WEEKDAYS[b.weekday ?? 0]}`))}
-          </ul>
-        )}
-      </div>
-
-      {/* ── Dates ── */}
-      <div className="card p-4 mb-5 space-y-3">
-        <div className="flex items-center gap-2">
-          <p className="text-sm font-semibold text-gray-900 flex items-center gap-2">
-            <NoSymbolIcon className="w-5 h-5 text-gray-400" /> Dates, times and slots
+        <div className="flex flex-wrap items-start gap-3 border-t border-gray-100 bg-gray-50/70 px-5 py-3">
+          <InformationCircleIcon className="mt-0.5 h-4 w-4 flex-shrink-0 text-blue-500" />
+          <p className="flex-1 text-xs leading-relaxed text-gray-600">
+            When this host can&apos;t take calls. During a blocked time the website shows and books the next
+            available host by sort order instead; if no host is free, that time can&apos;t be booked. Times are {timezone}.
           </p>
-          {!!past.length && (
-            <button type="button" onClick={() => remove(past.map((b) => b.id))} disabled={busy}
-              className="ml-auto text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200">
-              Clear {past.length} past
-            </button>
-          )}
+          <Link to={`/contact/meeting-availability${hostId ? `?host=${hostId}` : ''}`}
+            className="inline-flex items-center gap-1 whitespace-nowrap text-xs font-semibold text-blue-600 hover:text-blue-700 hover:underline">
+            Weekly booking availability <ArrowRightIcon className="h-3.5 w-3.5" />
+          </Link>
         </div>
-        {dated.length === 0 ? (
-          <p className="text-xs text-gray-400">No blocked dates or times.</p>
-        ) : (
-          <ul className="divide-y divide-gray-100 border border-gray-100 rounded-lg">
-            {dated.map((b) => row(b, fmtDate(b.date || ''), (b.date || '') < today))}
-          </ul>
-        )}
+      </div>
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
+        {/* ── Add / edit ── */}
+        <div className="lg:col-span-2">
+          <div className={`rounded-xl border bg-white shadow-sm lg:sticky lg:top-4 ${editingId ? 'border-amber-300 ring-2 ring-amber-100' : 'border-gray-100'}`}>
+            <div className={`flex items-start gap-3 rounded-t-xl border-b px-5 py-4 ${editingId ? 'border-amber-200 bg-amber-50' : 'border-gray-100'}`}>
+              <div className={`flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg ${editingId ? 'bg-amber-100 text-amber-700' : 'bg-red-50 text-red-600'}`}>
+                {editingId ? <PencilSquareIcon className="h-5 w-5" /> : <NoSymbolIcon className="h-5 w-5" />}
+              </div>
+              <div>
+                <p className="text-sm font-semibold text-gray-900">{editingId ? 'Change this block' : `Make ${hostName || 'this host'} unavailable`}</p>
+                <p className="mt-0.5 text-xs text-gray-500">Saved straight away.</p>
+              </div>
+            </div>
+
+            <div className="space-y-4 p-5">
+              <div>
+                <span className={labelCls}>Repeat</span>
+                <div className="grid grid-cols-2 gap-1 rounded-lg bg-gray-100 p-1">
+                  {(['date', 'weekly'] as HostBlockKind[]).map((k) => (
+                    <button key={k} type="button" onClick={() => set('kind', k)}
+                      className={`inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-2 text-sm font-semibold transition ${
+                        form.kind === k ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}>
+                      {k === 'date'
+                        ? <><CalendarIcon className="h-4 w-4" /> A date</>
+                        : <><ArrowPathIcon className="h-4 w-4" /> Every week</>}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="hu-when" className={labelCls}>{form.kind === 'date' ? 'Date' : 'Weekday'}</label>
+                {form.kind === 'date' ? (
+                  <input id="hu-when" type="date" value={form.date} min={today} onChange={(e) => set('date', e.target.value)}
+                    aria-label="Date" className={fieldCls} />
+                ) : (
+                  <select id="hu-when" value={form.weekday} onChange={(e) => set('weekday', Number(e.target.value))}
+                    aria-label="Weekday" className={fieldCls}>
+                    {WEEKDAY_ORDER.map((wd) => <option key={wd} value={wd}>Every {WEEKDAYS[wd]}</option>)}
+                  </select>
+                )}
+              </div>
+
+              <div>
+                <label className="flex cursor-pointer items-center justify-between rounded-lg border border-gray-200 px-3 py-2.5 transition hover:bg-gray-50">
+                  <span>
+                    <span className="block text-sm font-medium text-gray-900">All day</span>
+                    <span className="block text-xs text-gray-500">Turn off to block a time range or a single slot</span>
+                  </span>
+                  <span className="relative inline-flex flex-shrink-0 items-center">
+                    <input type="checkbox" className="peer sr-only" checked={form.allDay} onChange={(e) => set('allDay', e.target.checked)} />
+                    <span className="h-6 w-11 rounded-full bg-gray-200 transition peer-checked:bg-red-600 peer-focus-visible:ring-2 peer-focus-visible:ring-red-200" />
+                    <span className="absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow transition peer-checked:translate-x-5" />
+                  </span>
+                </label>
+              </div>
+
+              {!form.allDay && (
+                <div>
+                  <span className={labelCls}>Time</span>
+                  <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+                    <select value={form.start} onChange={(e) => {
+                      const start = e.target.value;
+                      setForm((f) => ({ ...f, start, end: f.end && f.end > start ? f.end : (ENDS[STARTS.indexOf(start)] || '') }));
+                    }} aria-label="From" className={fieldCls}>
+                      <option value="">From…</option>
+                      {STARTS.map((t) => <option key={t} value={t}>{fmt12(t)}</option>)}
+                    </select>
+                    <span className="text-xs font-medium text-gray-400">to</span>
+                    <select value={form.end} onChange={(e) => set('end', e.target.value)} aria-label="To" className={fieldCls}>
+                      <option value="">To…</option>
+                      {ENDS.filter((t) => !form.start || t > form.start).map((t) => <option key={t} value={t}>{fmt12(t)}</option>)}
+                    </select>
+                  </div>
+                  <p className="mt-1.5 text-xs text-gray-500">
+                    The end time is not included (2:00–3:00 PM leaves 3:00 PM open). A single slot is e.g. 10:00–10:15.
+                  </p>
+                </div>
+              )}
+
+              <div>
+                <label htmlFor="hu-note" className={labelCls}>Note <span className="font-normal normal-case tracking-normal text-gray-400">(optional)</span></label>
+                <input id="hu-note" value={form.note} onChange={(e) => set('note', e.target.value)} maxLength={200}
+                  placeholder="e.g. Travelling, public holiday…" aria-label="Note" className={fieldCls} />
+              </div>
+
+              <div className="flex gap-2 pt-1">
+                <button type="button" onClick={submit} disabled={busy || !hostId}
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-red-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-red-700 disabled:opacity-50">
+                  {editingId
+                    ? <><CheckIcon className="h-4 w-4" strokeWidth={2.5} /> Save changes</>
+                    : <><PlusIcon className="h-4 w-4" strokeWidth={2.5} /> Block</>}
+                </button>
+                {editingId && (
+                  <button type="button" onClick={reset}
+                    className="rounded-lg border border-gray-200 bg-white px-4 py-2.5 text-sm font-semibold text-gray-700 transition hover:bg-gray-50">
+                    Cancel
+                  </button>
+                )}
+              </div>
+
+              <p className="flex items-start gap-1.5 text-xs text-gray-400">
+                <InformationCircleIcon className="mt-px h-3.5 w-3.5 flex-shrink-0" />
+                Bookings already in that time are kept.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="space-y-6 lg:col-span-3">
+          {/* ── Every week ── */}
+          <div className="rounded-xl border border-gray-100 bg-white shadow-sm">
+            <div className="flex items-center gap-3 border-b border-gray-100 px-5 py-4">
+              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
+                <CalendarDaysIcon className="h-5 w-5" />
+              </div>
+              <div className="flex-1">
+                <p className="text-sm font-semibold text-gray-900">Every week</p>
+                <p className="text-xs text-gray-500">Repeats on the same weekday</p>
+              </div>
+              <span className="rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-semibold text-gray-600">{weekly.length}</span>
+            </div>
+            <div className="p-5">
+              {weekly.length === 0
+                ? emptyState(<ArrowPathIcon className="h-5 w-5" />, 'No weekly blocks',
+                  `${hostName || 'This host'} follows their weekly availability every week.`)
+                : <ul className="space-y-2">{weekly.map((b) => row(b, `Every ${WEEKDAYS[b.weekday ?? 0]}`))}</ul>}
+            </div>
+          </div>
+
+          {/* ── Dates ── */}
+          <div className="rounded-xl border border-gray-100 bg-white shadow-sm">
+            <div className="flex items-center gap-3 border-b border-gray-100 px-5 py-4">
+              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-red-50 text-red-600">
+                <NoSymbolIcon className="h-5 w-5" />
+              </div>
+              <div className="flex-1">
+                <p className="text-sm font-semibold text-gray-900">Dates, times and slots</p>
+                <p className="text-xs text-gray-500">One-off blocks on a specific date</p>
+              </div>
+              <span className="rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-semibold text-gray-600">{dated.length}</span>
+              {!!past.length && (
+                <button type="button" onClick={() => remove(past.map((b) => b.id))} disabled={busy}
+                  className="inline-flex items-center gap-1 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-gray-600 transition hover:bg-gray-50 disabled:opacity-50">
+                  <TrashIcon className="h-3.5 w-3.5" /> Clear {past.length} past
+                </button>
+              )}
+            </div>
+            <div className="p-5">
+              {dated.length === 0
+                ? emptyState(<CalendarIcon className="h-5 w-5" />, 'No blocked dates or times',
+                  'Use the form to block a whole day, a time range or a single slot.')
+                : <ul className="space-y-2">{dated.map((b) => row(b, fmtDate(b.date || ''), (b.date || '') < today))}</ul>}
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   );
