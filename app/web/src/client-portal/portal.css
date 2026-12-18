@@ -1,0 +1,318 @@
+/*
+ * Client Portal — scoped styles.
+ *
+ * Everything here hangs off `.cp-root`, the portal's outermost element, so
+ * nothing leaks into the marketing site. Colours, radii, shadows and motion
+ * come from the site's own design tokens in globals.css (--brand,
+ * --text-strong, --radius-md, --motion-*), so the portal reads as the same
+ * product: black + Cocoma yellow, Satoshi, "sticker" cards.
+ *
+ * Layout and most styling are Tailwind utilities in the components; this file
+ * holds only what utilities express badly: keyframes, the progress fill, the
+ * stagger, and the reduced-motion switch.
+ */
+
+/* In the components layer so Tailwind utilities on the same element
+   (bg-black, pl-10, …) win, as they would for any built-in class. */
+@layer components {
+  .cp-root {
+    min-height: 100vh;
+    background: var(--bg-page-soft, #f7f7f7);
+    color: var(--text-strong, #111);
+    font-family: var(--font-body, "Satoshi", Arial, sans-serif);
+  }
+
+  /* The site sets `a { color: white }` globally; inside the portal links take
+     the colour of the text around them unless a utility says otherwise. */
+  .cp-root a {
+    color: inherit;
+  }
+
+  .cp-root :focus-visible {
+    outline: 3px solid var(--text-strong, #111);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+
+  /* ---------- Sticker card: the site's signature card ---------- */
+  .cp-card {
+    background: #fff;
+    border: 2px solid var(--text-strong, #111);
+    border-radius: var(--radius-md, 10px);
+    box-shadow: 4px 4px 0 var(--brand, #fff000);
+  }
+
+  .cp-card-hover {
+    transition:
+      transform var(--motion-base, 250ms ease),
+      box-shadow var(--motion-base, 250ms ease);
+  }
+
+  .cp-card-hover:hover {
+    transform: translate(-2px, -2px);
+    box-shadow: 6px 6px 0 var(--brand, #fff000);
+  }
+
+  /* ---------- Buttons ---------- */
+  .cp-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    font-weight: 700;
+    border-radius: var(--radius-pill, 999px);
+    border: 2px solid var(--text-strong, #111);
+    padding: 0.6rem 1.2rem;
+    transition:
+      transform var(--motion-tap, 100ms ease),
+      box-shadow var(--motion-fast, 150ms ease),
+      background var(--motion-fast, 150ms ease);
+    cursor: pointer;
+  }
+
+  .cp-btn:active:not(:disabled) {
+    transform: translate(2px, 2px);
+    box-shadow: 0 0 0 transparent !important;
+  }
+
+  .cp-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .cp-btn-primary {
+    background: var(--brand, #fff000);
+    color: #000;
+    box-shadow: 3px 3px 0 var(--text-strong, #111);
+  }
+
+  .cp-btn-primary:hover:not(:disabled) {
+    background: var(--brand-dark, #e6d800);
+  }
+
+  .cp-btn-ghost {
+    background: #fff;
+    color: var(--text-strong, #111);
+  }
+
+  .cp-btn-ghost:hover:not(:disabled) {
+    background: var(--bg-page-tint, #ececec);
+  }
+
+  /* ---------- Form fields ---------- */
+  .cp-input {
+    width: 100%;
+    border: 2px solid var(--text-strong, #111);
+    border-radius: var(--radius-md, 10px);
+    background: #fff;
+    padding: 0.7rem 0.9rem;
+    font-size: 0.95rem;
+    color: var(--text-strong, #111);
+    transition: box-shadow var(--motion-fast, 150ms ease);
+  }
+
+  .cp-input:focus {
+    outline: none;
+    box-shadow: 0 0 0 4px rgba(255, 240, 0, 0.55);
+  }
+
+  .cp-input[aria-invalid="true"] {
+    border-color: #d92d20;
+    box-shadow: 0 0 0 4px rgba(217, 45, 32, 0.12);
+  }
+
+}
+
+/* ---------- Progress bar: fills from 0 on mount ---------- */
+.cp-progress {
+  position: relative;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--bg-page-tint, #ececec);
+}
+
+.cp-progress-fill {
+  height: 100%;
+  border-radius: inherit;
+  transform-origin: left center;
+  animation: cp-grow 900ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes cp-grow {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+/* ---------- Entrance animations ---------- */
+@keyframes cp-rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes cp-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes cp-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes cp-slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes cp-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20%,
+  60% {
+    transform: translateX(-6px);
+  }
+  40%,
+  80% {
+    transform: translateX(6px);
+  }
+}
+
+@keyframes cp-pulse-dot {
+  0% {
+    box-shadow: 0 0 0 0 rgba(217, 45, 32, 0.5);
+  }
+  70% {
+    box-shadow: 0 0 0 8px rgba(217, 45, 32, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(217, 45, 32, 0);
+  }
+}
+
+@keyframes cp-shimmer {
+  from {
+    background-position: -400px 0;
+  }
+  to {
+    background-position: 400px 0;
+  }
+}
+
+@keyframes cp-float {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0);
+  }
+  50% {
+    transform: translateY(-10px) rotate(2deg);
+  }
+}
+
+.cp-page {
+  animation: cp-rise 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.cp-rise {
+  animation: cp-rise 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Stagger: children of .cp-stagger rise one after another. */
+.cp-stagger > * {
+  animation: cp-rise 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.cp-stagger > *:nth-child(1) { animation-delay: 0ms; }
+.cp-stagger > *:nth-child(2) { animation-delay: 50ms; }
+.cp-stagger > *:nth-child(3) { animation-delay: 100ms; }
+.cp-stagger > *:nth-child(4) { animation-delay: 150ms; }
+.cp-stagger > *:nth-child(5) { animation-delay: 200ms; }
+.cp-stagger > *:nth-child(6) { animation-delay: 250ms; }
+.cp-stagger > *:nth-child(7) { animation-delay: 300ms; }
+.cp-stagger > *:nth-child(8) { animation-delay: 350ms; }
+.cp-stagger > *:nth-child(9) { animation-delay: 400ms; }
+.cp-stagger > *:nth-child(n + 10) { animation-delay: 450ms; }
+
+.cp-fade { animation: cp-fade 300ms ease both; }
+.cp-pop { animation: cp-pop 260ms cubic-bezier(0.18, 0.89, 0.32, 1.28) both; }
+.cp-slide-in { animation: cp-slide-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.cp-shake { animation: cp-shake 420ms ease both; }
+.cp-float { animation: cp-float 6s ease-in-out infinite; }
+
+.cp-unread-dot {
+  animation: cp-pulse-dot 1.8s ease-out infinite;
+}
+
+.cp-skeleton {
+  background: linear-gradient(90deg, #ececec 0px, #f7f7f7 120px, #ececec 240px);
+  background-size: 800px 100%;
+  animation: cp-shimmer 1.2s linear infinite;
+  border-radius: 8px;
+}
+
+/* Donut ring draws itself in. The dash offset is set inline per ring. */
+.cp-ring {
+  transition: stroke-dashoffset 1100ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Bars in the small charts grow up from the baseline. */
+.cp-bar {
+  transform-origin: bottom center;
+  animation: cp-bar-grow 800ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes cp-bar-grow {
+  from {
+    transform: scaleY(0);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+
+/* Sidebar drawer on small screens */
+.cp-drawer {
+  transition: transform var(--motion-slow, 400ms cubic-bezier(0.4, 0, 0.2, 1));
+}
+
+.cp-scroll-thin {
+  scrollbar-width: thin;
+}
+
+/* ---------- Reduced motion: keep the end state, drop the movement ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .cp-root *,
+  .cp-root *::before,
+  .cp-root *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    animation-delay: 0ms !important;
+    transition-duration: 1ms !important;
+  }
+}

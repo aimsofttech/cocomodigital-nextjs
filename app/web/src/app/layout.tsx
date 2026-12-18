@@ -101,7 +101,12 @@ export default async function RootLayout({
               domain, so it takes no marketing chrome and is noindexed.
               Keeps <html><body> + fonts + Providers so theme
               variables and Tailwind layers still apply. */}
-          {pathname.startsWith("/studio") || pathname.startsWith("/caspian") ? (
+          {/* /client-portal is the logged-in client workspace: it has its
+              own sidebar + top bar (src/client-portal), so the marketing
+              header and footer would sit on top of it. */}
+          {pathname.startsWith("/studio") ||
+          pathname.startsWith("/caspian") ||
+          pathname.startsWith("/client-portal") ? (
             <>{children}</>
           ) : (
             <SiteShell>{children}</SiteShell>
